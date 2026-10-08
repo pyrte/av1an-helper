@@ -1,0 +1,84 @@
+{
+  "validation_date": "2026-10-08",
+  "status": "passed",
+  "tests_run": 130,
+  "unit_tests": 76,
+  "integration_tests": 54,
+  "suites": [
+    {
+      "name": "original",
+      "command": "python3 test_av1an_helper.py --integration",
+      "tests_run": 79,
+      "elapsed_seconds": 180.329,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "vmaf",
+      "command": "python3 test_vmaf.py --integration",
+      "tests_run": 30,
+      "elapsed_seconds": 20.079,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "cli_and_manifest",
+      "command": "python3 test_cli.py --integration",
+      "tests_run": 21,
+      "elapsed_seconds": 12.69,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "python_version": "3.13.0",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "executables": {
+    "ffmpeg": "ffmpeg version 9.0.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "ffprobe": "ffprobe version 9.0.1 Copyright (c) 2007-2026 the FFmpeg developers",
+    "av1an": "av1an 0.5.2-unstable (rev Homebrew) (Release)",
+    "SvtAv1EncApp": "SVT-AV1 v4.2.0 (release)",
+    "aomenc": "Usage: /opt/homebrew/bin/aomenc <options> -o dst_filename src_filename",
+    "mkvmerge": "mkvmerge v102.0 ('Little Houses') 64-bit"
+  },
+  "helper_sha256": {
+    "av1an_helper.py": "d3e4f9dc656fc5fb8902fa4a020f4c5a84c87bed85d7310af9168253fe240abc",
+    "av1an_helper2.py": "d3e4f9dc656fc5fb8902fa4a020f4c5a84c87bed85d7310af9168253fe240abc"
+  },
+  "package_sha256": {
+    "av1an_helper_core/__init__.py": "88f12f77b341c540248a672db2c3e9bd2beab2ac2d0de1685af2d7426cb03180",
+    "av1an_helper_core/cli.py": "d6873edca7844e4f1078757dab16c5afaac04ce00b1721cd6bc52b7a28a0bc60",
+    "av1an_helper_core/encoders.py": "a309deb71a1ec6ea1755ca45a7385e2348b6c8560d4a02e41cfdc3de2d192eab",
+    "av1an_helper_core/grain.py": "35ae72e2698826c07db4d733916b888a732e98d09ceb45af38cb83b4b38120e1",
+    "av1an_helper_core/legacy.py": "44cdd989467fb52d2c0cbfdfc860eee5317dd36319c1a9b8576e6a80826084b7",
+    "av1an_helper_core/media.py": "c2041484c1f9257886c8ce94c83dd8f5bc339b24e0731d9cac400e6ca997f06f",
+    "av1an_helper_core/models.py": "e659ea320fff7e618b6ba1b78d26705f4065bd8c1ae6ed9c0ecbcc0b43c3e197",
+    "av1an_helper_core/planning.py": "52371df439347c984e14238a571c469bae6dbecebb92f17e698f724e4bd285d5",
+    "av1an_helper_core/processes.py": "e21daf9c3627aca9c442fad3c3d57f3658407966706030a56bdc226cd39e7d7a",
+    "av1an_helper_core/retained.py": "3a21f814229e9551341ff80b3f55b3220651dc3e7c772ba117ca4986d452c196",
+    "av1an_helper_core/storage.py": "22b25ce97e4f7ee8bfbd5cb435856233c3ddb04a557112c3136efed6a2b711b9",
+    "av1an_helper_core/tools.py": "3d5a68b164135c483455e85550d6e44cbdb80b92e2adbc0980bee08c97c976ac",
+    "av1an_helper_core/vmaf.py": "b689498e469a3d80b0c6b48bcc90055d8de1fa86641017060e8ab7d9164c8b61",
+    "av1an_helper_core/workflows.py": "d12159f1a59fce189cc9d5c3fe07c7d48921ec83e692deccc6fadc867814f963"
+  },
+  "test_sha256": {
+    "test_av1an_helper.py": "e1bf4fcb14aae0c81752e43ea75fdec1a66a897ef1026ca66c4a1d3030a8664a",
+    "test_vmaf.py": "4b8e7a9ff928d649f2cef77b001b89c8912ddd1354143b06e00820d3a9c409a7",
+    "test_cli.py": "0050bd957a024afe94531157e2b60d96e25fbcec931f108bcfff961bb4a3cb53"
+  },
+  "notes": [
+    "Both original integration suites also passed against a frozen mechanical-extraction checkpoint (106 cases).",
+    "Final helper, VMAF, and CLI/manifest integration suites used real FFmpeg and encoders; no tests were skipped.",
+    "Sparse ASS subtitle and attachment sampling is omitted for Matroska-to-Matroska audio preflights; source/final auxiliary streams are retained.",
+    "The auxiliary-stream regression measures real FFmpeg I/O for FLAC copy and Opus; subtitle/container changes and retained timeout diagnostics are also exercised.",
+    "Short resume permits encoder capability/version queries but rejects actual encoder execution in its integration guard.",
+    "Recovery and resume preserve the retained manifest, selected input, and encoded chunks.",
+    "Both entry points were exercised from another working directory with Unicode and quoted filenames.",
+    "All sources parse with the Python 3.10 grammar; execution testing used Python 3.13 on macOS.",
+    "Linux affinity and cgroup quota behavior was exercised with mocked fixtures on macOS.",
+    "VMAF supports progressive SDR 8/10-bit YUV 4:2:0.",
+    "Synthetic test media were temporary; workspace media were not encoded or modified."
+  ]
+}

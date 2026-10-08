@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from typing import Any
 from .models import Config, EncodeError
-from .processes import captured
+from .processes import captured, stream_process
 
 
 OPUS_LAYOUTS = {
@@ -248,25 +248,58 @@ def verify_output(source: dict[str, Any], output: dict[str, Any], config: Config
 
 def audio_preflight(config: Config, info: dict[str, Any], tools: dict[str, str], work: Path) -> None:
     """Exercise the real audio encoder and output muxer before expensive video work."""
-    if not selected_audio(info, config) and not any(streams(info, kind) for kind in ("subtitle", "attachment")):
+    audio = selected_audio(info, config)
+    if not audio and not any(streams(info, kind) for kind in ("subtitle", "attachment")):
+        return
+    # These auxiliary headers already came from a valid Matroska container.
+    # Mapping sparse subtitles or packetless attachments into an audio sample can
+    # make FFmpeg scan the whole movie despite output -t. The final encode keeps
+    # them and verifies their stream codecs and attachment hashes as usual.
+    source_formats = info.get("format", {}).get("format_name", "").split(",")
+    same_matroska = config.output.suffix.lower() == ".mkv" and "matroska" in source_formats
+    log = work / "audio-preflight.log"
+    log.write_text("Audio/container preflight status: incomplete\n", encoding="utf-8")
+    if same_matroska and any(streams(info, kind) for kind in ("subtitle", "attachment")):
+        with log.open("a", encoding="utf-8") as report:
+            report.write("Auxiliary container compatibility: existing Matroska headers; "
+                         "subtitles and attachments are omitted from the audio sample. "
+                         "The full encode retains and verifies these streams.\n")
+        print("Auxiliary headers already use Matroska; testing audio without scanning subtitles or attachments.", flush=True)
+    if same_matroska and not audio:
+        with log.open("a", encoding="utf-8") as report:
+            report.write("Audio/container preflight status: complete; no selected audio, "
+                         "existing Matroska auxiliary streams will be copied and verified.\n")
         return
     sample = work / ("audio-check" + config.output.suffix.lower())
-    command = [tools["ffmpeg"], "-nostdin", "-v", "error", "-i", str(config.input), "-t", "0.25"]
-    for index, _ in selected_audio(info, config):
+    command = [tools["ffmpeg"], "-hide_banner", "-nostdin", "-nostats", "-v", "info",
+               "-i", str(config.input), "-t", "0.25"]
+    for index, _ in audio:
         command += ["-map", f"0:a:{index}"]
-    command += ["-map", "0:s?", "-map", "0:t?",
-               "-map_metadata", "0", "-map_chapters", "-1", "-c", "copy"]
+    if not same_matroska:
+        command += ["-map", "0:s?", "-map", "0:t?"]
+    command += ["-map_metadata", "0", "-map_chapters", "-1", "-c", "copy"]
     command += audio_params(config, info) + container_metadata(config, info) + ["-y", str(sample)]
-    captured(command)
-    verify_audio(info, probe(sample, tools["ffprobe"]), config)
-    if "mkvmerge" in tools and config.concat != "ffmpeg":
-        mux_check = work / "mux-check.mkv"
-        try:
-            captured([tools["mkvmerge"], "--quiet", "-o", str(mux_check), str(sample)])
-        except EncodeError as exc:
-            raise EncodeError("mkvmerge muxing preflight failed before video encoding. If this is a locale error, "
-                              "retry with LC_ALL=C LANG=C; alternatively use --concat ffmpeg.\n" + str(exc)) from exc
-        mux_check.unlink()
+    try:
+        stream_process(command, work, log, lambda *args: None, timeout=60)
+        verify_audio(info, probe(sample, tools["ffprobe"]), config)
+        if "mkvmerge" in tools and config.concat != "ffmpeg":
+            mux_check = work / "mux-check.mkv"
+            try:
+                captured([tools["mkvmerge"], "--quiet", "-o", str(mux_check), str(sample)])
+            except EncodeError as exc:
+                raise EncodeError("mkvmerge muxing preflight failed before video encoding. If this is a locale error, "
+                                  "retry with LC_ALL=C LANG=C; alternatively use --concat ffmpeg.\n" + str(exc)) from exc
+            mux_check.unlink()
+    except BaseException as exc:
+        status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
+        with log.open("a", encoding="utf-8") as report:
+            report.write(f"Audio/container preflight status: {status}\n{exc}\n")
+        if isinstance(exc, (EncodeError, OSError)):
+            raise EncodeError(f"Audio/container preflight failed before video encoding: {exc}\n"
+                              f"FFmpeg diagnostics retained in {log}") from exc
+        raise
+    with log.open("a", encoding="utf-8") as report:
+        report.write("Audio/container preflight status: complete\n")
     sample.unlink()
 
 
@@ -301,4 +334,3 @@ def finalize_metadata(staged: Path, config: Config, info: dict[str, Any], tools:
         command += ["-map", "0", "-map_metadata", "0", "-map_chapters", "0"]
     captured(command + ["-c", "copy", *metadata, *selection_dispositions(config, info), "-y", str(named)], timeout=3600)
     return named
-

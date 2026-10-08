@@ -6,6 +6,16 @@ Requires **Python 3.10+**, **av1an**, **FFmpeg**, **ffprobe**, and the selected 
 
 ## Installation and commands
 
+Clone the repository to install the helper and its complete package:
+
+```sh
+git clone https://github.com/pyrte/av1an-helper.git
+cd av1an-helper
+python3 av1an_helper.py --help
+```
+
+For a private repository, authenticate Git with a GitHub account or SSH key that has access. Update an existing checkout with `git -C /path/to/av1an-helper pull --ff-only`; this updates both launchers and the package together. Clone into a new directory when replacing a manually copied installation, and retain the old directory until the new checkout has been verified.
+
 Keep either launcher alongside the complete `av1an_helper_core/` directory. Both `av1an_helper.py` and `av1an_helper2.py` call the same package implementation. Copy the launchers and package together when deploying to another machine; copying a launcher alone is insufficient. No third-party Python packages need installing.
 
 ```text
@@ -199,6 +209,8 @@ The input must contain exactly one video stream, with no cover-art video or data
 
 Before video encoding, a short audio/container preflight checks the requested transcode and metadata. The completed file is probed to check AV1 video, dimensions, audio codec/count/layout, audio language/title/default/forced flags, subtitle codec/count, attachment filenames and SHA-256 content hashes, chapter count, and duration within 0.25 seconds. Attachment order, MIME labels, and codec labels may change during muxing without changing attachment content. For example, mkvmerge can normalize `application/x-truetype-font` to `font/ttf`, changing ffprobe's codec label from `ttf` to unknown. The helper accepts that normalization only when filenames and content hashes still match. Missing or changed attachments and missing subtitles are restored from the input using a final stream-copy remux, then checked again. Av1an's frame-mismatch checks remain enabled. Duration checks catch gross timing errors; they do not prove perceptual A/V synchronization for every source.
 
+For Matroska input and `.mkv` output, auxiliary container compatibility is established by the existing Matroska headers. The 0.25-second audio sample omits subtitles and attachments: sparse subtitles and packetless attachments can otherwise cause FFmpeg to scan far beyond the sample duration and hit the 60-second preflight timeout. The final encode retains those streams and verifies them before publication. When no audio is selected, already compatible Matroska auxiliary tracks need no sample. Changes to another container still exercise the auxiliary-track muxer. FFmpeg preflight output and failures are retained in `audio-preflight.log` inside the working directory.
+
 ISO 639-2 language aliases such as `fra`/`fre` are considered equivalent. MP4 audio track titles are written and checked as handler names, using a final stream-copy remux when necessary.
 
 Matroska is the most flexible output for preserving tracks. WebM requires Opus/Vorbis audio and WebVTT subtitles and cannot retain attachments. MP4 rejects attachments and any audio/subtitle/metadata combination the muxer cannot preserve. Incompatible combinations fail the preflight; select `.mkv` to retain more source features.
@@ -289,15 +301,15 @@ Sources: [mkvmerge locale handling](https://mkvtoolnix.download/doc/mkvmerge.htm
 
 ## Tests
 
-Keep the launchers, package, and tests together. The existing suites cover 76 helper cases and 30 VMAF cases. `test_cli.py` adds 15 unit contracts and 6 real workflows for CLI equivalence/scoping, output intent, help, manifest validation/atomicity, both launcher names from another working directory with Unicode paths, no-write dry runs, short reuse without encoding, saved selection/provenance, and published-media protection.
+Keep the launchers, package, and tests together. The suites cover 79 helper cases and 30 VMAF cases. Helper regressions include sparse ASS subtitles with selected FLAC copy/Opus audio, bounded sample I/O, attachment preservation, subtitle/container incompatibility, and retained timeout diagnostics. `test_cli.py` adds 15 unit contracts and 6 real workflows for CLI equivalence/scoping, output intent, help, manifest validation/atomicity, both launcher names from another working directory with Unicode paths, no-write dry runs, short reuse without encoding, saved selection/provenance, and published-media protection.
 
-Run all 75 unit tests:
+Run all 76 unit tests:
 
 ```sh
 python3 -m unittest test_av1an_helper.UnitTests test_vmaf.VmafUnits test_cli.CliUnits -q
 ```
 
-Run all 127 cases, including the 52 real integration cases:
+Run all 130 cases, including the 54 real integration cases:
 
 ```sh
 python3 test_av1an_helper.py --integration
