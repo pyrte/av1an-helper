@@ -1,0 +1,252 @@
+"""Explicit per-operation workflows, shared verification, and batch execution."""
+from __future__ import annotations
+
+import shlex
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from .encoders import build_command
+from .grain import grain_preflight, verify_grain
+from .media import (audio_preflight, check_input, finalize_metadata, output_audio_layout,
+                    prepare_selection, probe, selected_audio, selection_command, verify_output)
+from .models import Config, EncodeError, EncodeJob, JobPlan, JobResult, replace_config as replace
+from .processes import run_av1an
+from .retained import begin_state, check_resume, prepare_state, set_stage
+from .storage import cleanup_workdir, create_workdir, publish, recover_encoded
+from .tools import dependencies, resolve_vmaf_threads
+from .vmaf import (check_comparison, comparison_video, print_vmaf_plan, run_vmaf,
+                   validate_vmaf_paths, vmaf_preflight, vmaf_report_paths)
+
+
+def analyze_job(config: Config) -> JobResult:
+    work = None
+    success = False
+    stage = "probe"
+    try:
+        tools = dependencies(config, {})
+        reference_info = probe(config.input, tools["ffprobe"])
+        check_comparison(reference_info, probe(config.output, tools["ffprobe"]))
+        validate_vmaf_paths(config)
+        threads, reason = resolve_vmaf_threads(config)
+        print_vmaf_plan(config, config.input, tools["ffmpeg"], threads, reason)
+        if config.dry_run:
+            print("Dry run: check libvmaf/model and decoded frame timelines during an actual run; no files written.")
+            return JobResult(0, config.output)
+        work = create_workdir(config.output, "vmaf", vmaf_report_paths(config)["log"].parent)
+        print(f"VMAF working files: {work}", flush=True)
+        stage = "preflight"
+        vmaf_preflight(config, reference_info, tools, work, threads)
+        stage = "vmaf"
+        run_vmaf(config, config.input, reference_info, tools, work, threads, reason)
+        success = True
+        return JobResult(0, config.output, work)
+    except KeyboardInterrupt:
+        print("\nVMAF interrupted; existing media preserved.", file=sys.stderr)
+        return JobResult(130, config.output, work, stage)
+    except (EncodeError, OSError) as exc:
+        print(f"VMAF failed; existing media preserved: {exc}", file=sys.stderr)
+        return JobResult(1, config.output, work, stage)
+    finally:
+        cleanup_workdir(work, success, config.keep_temp)
+        if work is not None and (not success or config.keep_temp):
+            print(f"VMAF working files retained: {work}", file=sys.stderr)
+
+
+def print_audio_plan(config: Config, info: dict[str, Any]) -> None:
+    for output_index, (index, track) in enumerate(selected_audio(info, config)):
+        action = "copy" if config.audio == "copy" else f"Opus VBR {(config.audio_bitrate or track['channels'] * 64_000) / 1000:g} kbps, 48 kHz"
+        if output_audio_layout(config, track) != track.get("channel_layout"):
+            action += f", remap {track['channel_layout']} -> {output_audio_layout(config, track)} (SL/SR -> BL/BR)"
+        print(f"Audio {index} (stream {track['index']}) -> output audio {output_index}: {track.get('channel_layout', 'unknown')} "
+              f"({track.get('channels', '?')} channels) -> {action}", flush=True)
+    if not selected_audio(info, config):
+        print("Audio: no tracks kept", flush=True)
+
+
+def preview_encode(job: EncodeJob, tools: dict[str, str]) -> None:
+    config, info = job.prepared, job.prepared_info
+    if config.recover_workdir:
+        print(f"Dry run: repair and verify {config.recover_workdir / ('encoded' + config.output.suffix.lower())}, then publish {config.output}")
+        return
+    planned_work = config.output.parent / ("." + config.output.stem + ".encode-TEMP")
+    print("Dry run: TEMP below represents a unique working directory created during an actual run.")
+    if config.film_grain:
+        print("Dry run: inspect assembled AV1 grain signaling; "
+              + ("reuse completed chunks without a grain encode preflight." if config.resume_workdir
+                 else "run a short native grain capability preflight before encoding."))
+    if config.audio_tracks is not None and not config.resume_workdir:
+        selected_input = planned_work / "selected-input.mkv"
+        print(shlex.join(selection_command(config, info, tools["ffmpeg"], selected_input)))
+        info = {**info, "streams": [stream for stream in info.get("streams", []) if stream.get("codec_type") != "audio"]
+                + [stream for _, stream in selected_audio(info, config)]}
+        config = replace(config, input=selected_input, audio_tracks=None)
+    print(shlex.join(build_command(config, info, tools, planned_work)))
+    print(f"Then verify and publish: {config.output}")
+
+
+def assemble_fresh(job: EncodeJob, tools: dict[str, str], work: Path,
+                   grain_cache: set[tuple[Any, ...]]) -> tuple[EncodeJob, Path]:
+    config, info = job.prepared, job.prepared_info
+    grain_preflight(config, tools, work, grain_cache)
+    print("Checking audio layouts and container compatibility...", flush=True)
+    audio_preflight(config, info, tools, work)
+    config, info = prepare_selection(config, info, tools, work)
+    prepared = EncodeJob(job.original, job.reference_info, config, info, job.audio_mapping)
+    prepare_state(work, config, info)
+    set_stage(work, "encoding")
+    command = build_command(config, info, tools, work)
+    print(shlex.join(command), flush=True)
+    run_av1an(command, work)
+    set_stage(work, "assembled")
+    return prepared, work / ("encoded" + config.output.suffix.lower())
+
+
+def assemble_resume(job: EncodeJob, tools: dict[str, str], work: Path) -> Path:
+    command = build_command(job.prepared, job.prepared_info, tools, work)
+    print(shlex.join(command), flush=True)
+    run_av1an(command, work)
+    return work / ("encoded" + job.prepared.output.suffix.lower())
+
+
+def assemble_recovery(job: EncodeJob, work: Path) -> Path:
+    print("Checking retained encode and original attachments...", flush=True)
+    return recover_encoded(job.prepared, work)
+
+
+def mark_failure(work: Path | None, status: str) -> None:
+    if work is not None:
+        try:
+            set_stage(work, status)
+        except (EncodeError, OSError):
+            # Atomic updates leave the previous valid manifest; retain the
+            # primary failure and its diagnostics rather than masking it.
+            pass
+
+
+def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None) -> JobResult:
+    if config.vmaf_only:
+        return analyze_job(config)
+    work = None
+    success = published = False
+    stage = "probe"
+    reference = config.reference_input or config.input
+    try:
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            raise EncodeError("Missing executable on PATH: ffprobe")
+        info = probe(config.input, ffprobe)
+        reference_info = probe(reference, ffprobe) if reference != config.input else info
+        check_input(info, config)
+        job = EncodeJob(config, reference_info, config, info,
+                        tuple(index for index, _ in selected_audio(info, config)))
+        if config.resume_workdir:
+            completed = check_resume(config, info, ffprobe)
+            print(f"Resume: reuse {completed} completed video chunks from {config.resume_workdir}", flush=True)
+        tools = dependencies(config, info)
+        if config.vmaf:
+            comparison_video(reference_info)
+            validate_vmaf_paths(config, [config.input, reference, config.output])
+            vmaf_threads, vmaf_reason = resolve_vmaf_threads(config)
+            print_vmaf_plan(config, reference, tools["ffmpeg"], vmaf_threads, vmaf_reason)
+        if config.recover_workdir:
+            print(f"Recovery: reuse completed encode from {config.recover_workdir}; no video/audio encoding", flush=True)
+        else:
+            print(f"Video: {config.encoder}, speed {config.speed}, "
+                  f"{'one-pass quality ' + str(config.crf) if config.mode == 'crf' else 'two-pass VBR ' + str(config.video_bitrate) + ' kbps'}", flush=True)
+            if config.film_grain:
+                print(f"Film grain: native estimation, level {config.film_grain}; source denoising: "
+                      f"{'on' if config.film_grain_denoise else 'off'}", flush=True)
+        print_audio_plan(config, info)
+        if config.dry_run:
+            preview_encode(job, tools)
+            return JobResult(0, config.output)
+        work = create_workdir(config.output, "encode")
+        print(f"Working files: {work}", flush=True)
+        if config.operation == "encode":
+            begin_state(work, config, info, tools)
+            set_stage(work, "preflight")
+        stage = "preflight"
+        if config.vmaf:
+            print("Checking libvmaf and the default SDR model before encoding...", flush=True)
+            vmaf_preflight(config, reference_info, tools, work, vmaf_threads)
+        stage = "assembly"
+        if config.operation == "recover":
+            staged = assemble_recovery(job, work)
+        elif config.operation == "resume":
+            staged = assemble_resume(job, tools, work)
+        else:
+            job, staged = assemble_fresh(job, tools, work, grain_cache if grain_cache is not None else set())
+        prepared, prepared_info = job.prepared, job.prepared_info
+        stage = "finalization"
+        staged = finalize_metadata(staged, prepared, prepared_info, tools)
+        stage = "verification"
+        verify_output(prepared_info, probe(staged, tools["ffprobe"]), prepared)
+        verify_grain(staged, prepared, tools, work)
+        set_stage(work, "verified")
+        stage = "publication"
+        publish(staged, config.output, config.overwrite)
+        published = True
+        print(f"Verified output: {config.output}", flush=True)
+        set_stage(work, "published")
+        if config.vmaf:
+            stage = "vmaf"
+            run_vmaf(prepared, reference, reference_info, tools, work, vmaf_threads, vmaf_reason)
+        stage = "completion"
+        set_stage(work, "complete")
+        success = True
+        if config.keep_temp:
+            print(f"Kept working files: {work}")
+        return JobResult(0, config.output, work, media_published=True)
+    except KeyboardInterrupt:
+        mark_failure(work, "interrupted")
+        print("\nEncoding succeeded; " + ("VMAF" if stage == "vmaf" else stage) + " interrupted. Completed output preserved: " + str(config.output)
+              if published else "\nEncoding interrupted.", file=sys.stderr)
+        return JobResult(130, config.output, work, stage, published)
+    except (EncodeError, OSError) as exc:
+        mark_failure(work, "failed")
+        print(f"Encoding succeeded; {'VMAF' if stage == 'vmaf' else stage} failed. Completed output preserved: {config.output}\nError: {exc}"
+              if published else f"Error: {exc}", file=sys.stderr)
+        return JobResult(1, config.output, work, stage, published)
+    finally:
+        cleanup_workdir(work, success, config.keep_temp)
+        if work is not None and not success:
+            print(f"Working files retained: {work}", file=sys.stderr)
+
+
+def analyze_file(config: Config) -> int:
+    return analyze_job(config).exit_code
+
+
+def encode_file(config: Config, grain_cache: set[tuple[Any, ...]] | None = None) -> int:
+    return execute_job(config, grain_cache).exit_code
+
+
+def run_plan(plan: JobPlan) -> int:
+    jobs = plan.jobs
+    if not plan.batch:
+        return encode_file(jobs[0])
+    print(f"Batch: {len(jobs)} video file(s), processed one at a time", flush=True)
+    succeeded = 0
+    failed = []
+    interrupted = False
+    grain_cache: set[tuple[Any, ...]] = set()
+    for index, config in enumerate(jobs, 1):
+        print(f"\n[{index}/{len(jobs)}] {config.input} -> {config.output}", flush=True)
+        status = encode_file(config, grain_cache) if config.film_grain else encode_file(config)
+        if status == 0:
+            succeeded += 1
+        else:
+            failed.append(config.input)
+            if status == 130:
+                interrupted = True
+            if interrupted or plan.fail_fast:
+                break
+    pending = len(jobs) - succeeded - len(failed)
+    label = "Dry-run summary" if plan.dry_run else "Batch summary"
+    print(f"\n{label}: {succeeded} {'planned' if plan.dry_run else 'succeeded'}, {len(failed)} failed, {pending} not processed", flush=True)
+    for path in failed:
+        print(f"Failed input: {path}", file=sys.stderr)
+    return 130 if interrupted else 1 if failed else 0
+
