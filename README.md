@@ -53,7 +53,7 @@ The positional input accepts an existing file or directory. Use `-o` for an expl
 
 Directory discovery recognizes `.mkv`, `.mp4`, `.webm`, `.mov`, `.m4v`, `.avi`, `.mxf`, `.wmv`, `.flv`, `.ts`, `.mts`, `.m2ts`, `.mpg`, `.mpeg`, `.vob`, `.ogv`, `.ogm`, `.3gp`, and `.ivf`, regardless of extension case. Other files and hidden files/directories are ignored. Recursive scanning does not follow directory symlinks. If the output directory is inside the input directory, it is excluded from discovery. A batch requires different input/output roots; a specific file may output to its own parent directory with a different filename.
 
-All output paths are checked before the first encode. Filename collisions, existing outputs without `--overwrite`, blocked output directories, and outputs that alias any source are rejected. Each file retains the existing container, metadata, audio-selection, and layout checks. Audio indices are applied independently to each source file.
+All output paths are checked before the first encode. Filename collisions, existing outputs without `--overwrite`, blocked output directories, and outputs that alias any source are rejected. Each file retains the existing container, metadata, audio-selection, and layout checks. Numeric audio selections adapt across the batch using the reference tracks described below.
 
 By default a batch continues after a file fails, prints the failed inputs and a final summary, and exits with status 1 if any file failed. Use `--fail-fast` to stop on the first failure. Ctrl+C stops the batch immediately with status 130. `--dry-run` previews every planned file without creating outputs. Resume/recovery working-directory options require a specific file rather than a directory batch.
 
@@ -95,6 +95,12 @@ python3 av1an_helper.py encode "input.mkv" -o "output.mkv" \
 
 `--audio-tracks` uses **zero-based audio indices**, counting only audio tracks, rather than the absolute stream IDs shown by ffprobe. The printed track summary shows both numbers. `--audio-tracks 2,0` puts original audio track 2 first and track 0 second in the output; `--audio-tracks none` removes all audio; `--audio-tracks all` is the default. Add `--dry-run` to an ordinary command with the default selection to inspect all available audio tracks before choosing them.
 
+In a directory batch, a numeric selection automatically records a reference from the **first file that passes probing and input validation**. It records the selected titles and languages in requested order and the complete ordered audio structure (titles, languages, codecs, channel counts/layouts, sample rates, and default/forced flags). Earlier failed files follow the normal batch failure policy. The reference stays fixed even if that file later fails encoding, and lasts only for this batch. Single-file commands, `all`, `none`, resume, and recovery keep their existing selection behavior.
+
+Later files with the same audio structure use the recorded indices. When the structure changes, the helper searches for each selected title, ignoring case and extra whitespace and requiring the recorded language when known. A blank/missing title uses `handler_name` when available. Missing or ambiguous title matches fall back to **all audio tracks in that selection's recorded language**, which may include commentary or alternate mixes. Successful title matches are kept. Each fallback expands in source audio order at its position in the requested list, and duplicate indices are removed while preserving first occurrence. ISO 639-2 language aliases are equivalent. Missing, blank, and `und` languages cannot support fallback; if a title cannot be resolved and no usable language fallback exists, that file fails before encoding.
+
+The printed plan reports the reference file, structure changes, match/fallback reasons, and resolved indices with titles and languages. `--dry-run` performs the same matching without writing files. Kept tracks retain the current file's metadata, and retained job manifests save that file's resolved indices for resume/recovery. Tracks with identical recorded structure cannot be distinguished if their contents are swapped without metadata changes.
+
 Copy/Opus settings apply only to kept tracks. Discarded tracks do not undergo layout or audio-codec compatibility checks. Invalid indices, duplicates, and malformed lists fail before encoding. The original default/forced flags are retained; if you discard the default track, the helper does not assign a new default.
 
 Selecting a list or `none` first creates a **temporary stream-copy remux** with the requested tracks, because av1an does not expose supported audio mapping options. This copies the source video and other retained streams without re-encoding them and requires additional disk space and I/O. The default `all` selection skips this step. When no audio remains, a final stream-copy remux restores source subtitles, attachments, chapters, and global metadata that av1an would otherwise omit.
@@ -111,7 +117,7 @@ The default `encode --help` shows common settings; `encode --help-all` includes 
 | `--encoder` | `svt-av1` (default) or `libaom`; libaom maps to av1an's `aom` |
 | `--speed` | SVT preset 0–13, default 6; libaom good-mode speed 0–6, default 4; installed SVT limits are checked |
 | `--audio` | `copy` (default) or `opus`; applies only to kept tracks |
-| `--audio-tracks` | `all` (default), `none`, or ordered zero-based indices such as `2,0` |
+| `--audio-tracks` | `all` (default), `none`, or ordered zero-based indices such as `2,0`; batches dynamically match titles/languages, with all tracks of a recorded language as fallback |
 | `--audio-bitrate` | Opus bits/s per track: `auto` (64 kbps/channel), `192k`, `0.5m`, or `192000`; requires explicit `--audio opus` |
 | `--vmaf` | Analyze every frame after publishing verified media |
 | `--dry-run` | Probe and show plans without creating media, reports, directories, or manifests |
@@ -303,18 +309,21 @@ Sources: [mkvmerge locale handling](https://mkvtoolnix.download/doc/mkvmerge.htm
 
 Keep the launchers, package, and tests together. The suites cover 79 helper cases and 30 VMAF cases. Helper regressions include sparse ASS subtitles with selected FLAC copy/Opus audio, bounded sample I/O, attachment preservation, subtitle/container incompatibility, and retained timeout diagnostics. `test_cli.py` adds 15 unit contracts and 6 real workflows for CLI equivalence/scoping, output intent, help, manifest validation/atomicity, both launcher names from another working directory with Unicode paths, no-write dry runs, short reuse without encoding, saved selection/provenance, and published-media protection.
 
-Run all 76 unit tests:
+`test_audio_selection.py` adds 24 unit contracts and 2 real batch workflows covering structure changes, title/language matching, ambiguous and missing metadata, fallback ordering/deduplication, first-usable reference capture, failure policies, batch isolation, dry runs, copy/Opus audio content, and saved mappings/resume.
+
+Run all 100 unit tests:
 
 ```sh
-python3 -m unittest test_av1an_helper.UnitTests test_vmaf.VmafUnits test_cli.CliUnits -q
+python3 -m unittest test_av1an_helper.UnitTests test_vmaf.VmafUnits test_cli.CliUnits test_audio_selection.SelectionUnits -q
 ```
 
-Run all 130 cases, including the 54 real integration cases:
+Run all 156 cases, including the 56 real integration cases:
 
 ```sh
 python3 test_av1an_helper.py --integration
 python3 test_vmaf.py --integration
 python3 test_cli.py --integration
+python3 test_audio_selection.py --integration
 ```
 
 Without `--integration`, each script runs its units and skips real encoder cases. Synthetic media is created in temporary directories and cleaned up. Grain decode checks require FFmpeg's `libdav1d` and its `filmgrain` option. Linux affinity/cgroup behavior uses mocked fixtures on macOS. See `test-results.json` for the latest complete run, executable versions, and implementation hashes. Other operating systems are not claimed as integration-tested.

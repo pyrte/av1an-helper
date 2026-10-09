@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .audio_selection import (AudioSelectionContext, AudioTrackIdentity,
+                              capture_reference, resolve_selection)
 from .encoders import build_command
 from .grain import grain_preflight, verify_grain
 from .media import (audio_preflight, check_input, finalize_metadata, output_audio_layout,
@@ -59,7 +61,8 @@ def print_audio_plan(config: Config, info: dict[str, Any]) -> None:
         action = "copy" if config.audio == "copy" else f"Opus VBR {(config.audio_bitrate or track['channels'] * 64_000) / 1000:g} kbps, 48 kHz"
         if output_audio_layout(config, track) != track.get("channel_layout"):
             action += f", remap {track['channel_layout']} -> {output_audio_layout(config, track)} (SL/SR -> BL/BR)"
-        print(f"Audio {index} (stream {track['index']}) -> output audio {output_index}: {track.get('channel_layout', 'unknown')} "
+        identity = AudioTrackIdentity.from_track(track)
+        print(f"Audio {index} (stream {track['index']}, {identity.describe()}) -> output audio {output_index}: {track.get('channel_layout', 'unknown')} "
               f"({track.get('channels', '?')} channels) -> {action}", flush=True)
     if not selected_audio(info, config):
         print("Audio: no tracks kept", flush=True)
@@ -125,7 +128,8 @@ def mark_failure(work: Path | None, status: str) -> None:
             pass
 
 
-def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None) -> JobResult:
+def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None, *,
+                audio_selection: AudioSelectionContext | None = None) -> JobResult:
     if config.vmaf_only:
         return analyze_job(config)
     work = None
@@ -138,7 +142,21 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None)
             raise EncodeError("Missing executable on PATH: ffprobe")
         info = probe(config.input, ffprobe)
         reference_info = probe(reference, ffprobe) if reference != config.input else info
+        dynamic_selection = audio_selection is not None and config.operation == "encode" and bool(config.audio_tracks)
+        if dynamic_selection:
+            stage = "audio-selection"
+            if audio_selection.reference is not None:
+                print(f"Audio selection reference: {audio_selection.reference.source}", flush=True)
+                resolution = resolve_selection(info, audio_selection.reference)
+                print(f"Audio structure: {'changed; resolving recorded tracks' if resolution.structure_changed else 'unchanged; keeping recorded indices'}", flush=True)
+                for reason in resolution.reasons:
+                    print(reason, flush=True)
+                config = replace(config, audio_tracks=resolution.indices)
         check_input(info, config)
+        if dynamic_selection and audio_selection.reference is None:
+            audio_selection.reference = capture_reference(config, info)
+            print(f"Audio selection reference: {config.input}", flush=True)
+            print("Audio structure: reference recorded after input validation", flush=True)
         job = EncodeJob(config, reference_info, config, info,
                         tuple(index for index, _ in selected_audio(info, config)))
         if config.resume_workdir:
@@ -219,8 +237,9 @@ def analyze_file(config: Config) -> int:
     return analyze_job(config).exit_code
 
 
-def encode_file(config: Config, grain_cache: set[tuple[Any, ...]] | None = None) -> int:
-    return execute_job(config, grain_cache).exit_code
+def encode_file(config: Config, grain_cache: set[tuple[Any, ...]] | None = None, *,
+                audio_selection: AudioSelectionContext | None = None) -> int:
+    return execute_job(config, grain_cache, audio_selection=audio_selection).exit_code
 
 
 def run_plan(plan: JobPlan) -> int:
@@ -232,9 +251,14 @@ def run_plan(plan: JobPlan) -> int:
     failed = []
     interrupted = False
     grain_cache: set[tuple[Any, ...]] = set()
+    audio_selection = AudioSelectionContext()
     for index, config in enumerate(jobs, 1):
         print(f"\n[{index}/{len(jobs)}] {config.input} -> {config.output}", flush=True)
-        status = encode_file(config, grain_cache) if config.film_grain else encode_file(config)
+        if config.operation == "encode" and config.audio_tracks:
+            status = encode_file(config, grain_cache if config.film_grain else None,
+                                 audio_selection=audio_selection)
+        else:
+            status = encode_file(config, grain_cache) if config.film_grain else encode_file(config)
         if status == 0:
             succeeded += 1
         else:

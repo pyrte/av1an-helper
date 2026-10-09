@@ -93,7 +93,9 @@ def make_parser() -> argparse.ArgumentParser:
                         help="apply the dedicated grain denoiser to encoded source frames; 1 requires positive --film-grain")
     parser.add_argument("--audio", choices=("copy", "opus"), default="copy")
     parser.add_argument("--audio-tracks", type=audio_track_selection, default="all", metavar="all|none|0,2",
-                        help="original audio tracks to keep, in listed order; zero-based audio indices")
+                        help="original audio tracks to keep, in listed order; zero-based audio indices; "
+                             "batches match titles/languages after structure changes, falling back to all "
+                             "tracks in each missing track's language")
     parser.add_argument("--audio-bitrate", type=audio_bitrate, default="auto", help="Opus bitrate per track; auto = 64 kbps per channel")
     parser.add_argument("--opus-remap-surround", action="store_true",
                         help="allow 5.0(side)/5.1(side) -> standard 5.0/5.1; relabel side channels as back channels without mixing")

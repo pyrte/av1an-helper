@@ -61,7 +61,8 @@ def make_parser(full_help: bool = False) -> argparse.ArgumentParser:
     encode.add_argument("--speed", type=int, help="SVT preset 0..13 (default: 6); libaom speed 0..6 (default: 4)")
     encode.add_argument("--audio", choices=("copy", "opus"), default="copy", help="kept audio track handling (default: copy)")
     encode.add_argument("--audio-tracks", type=legacy.audio_track_selection, default="all", metavar="all|none|0,2",
-                        help="zero-based audio indices in output order (default: all)")
+                        help="zero-based audio indices in output order (default: all); batches match titles/languages "
+                             "after structure changes, falling back to all tracks in each missing track's language")
     encode.add_argument("--audio-bitrate", type=legacy.audio_bitrate, default="auto", metavar="auto|192k",
                         help="Opus bits/s per track; auto = 64 kbps per channel")
     batch = encode.add_argument_group("batch options")
