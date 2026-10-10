@@ -1,15 +1,17 @@
 {
-  "validation_date": "2026-10-08",
+  "validation_date": "2026-10-09",
   "status": "passed",
-  "tests_run": 130,
-  "unit_tests": 76,
-  "integration_tests": 54,
+  "tests_run": 170,
+  "unit_tests": 111,
+  "integration_tests": 59,
   "suites": [
     {
       "name": "original",
       "command": "python3 test_av1an_helper.py --integration",
-      "tests_run": 79,
-      "elapsed_seconds": 180.329,
+      "tests_run": 89,
+      "unit_tests": 53,
+      "integration_tests": 36,
+      "elapsed_seconds": 199.281,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -17,8 +19,10 @@
     {
       "name": "vmaf",
       "command": "python3 test_vmaf.py --integration",
-      "tests_run": 30,
-      "elapsed_seconds": 20.079,
+      "tests_run": 34,
+      "unit_tests": 19,
+      "integration_tests": 15,
+      "elapsed_seconds": 23.09,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -27,7 +31,20 @@
       "name": "cli_and_manifest",
       "command": "python3 test_cli.py --integration",
       "tests_run": 21,
-      "elapsed_seconds": 12.69,
+      "unit_tests": 15,
+      "integration_tests": 6,
+      "elapsed_seconds": 12.183,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "audio_selection",
+      "command": "python3 test_audio_selection.py --integration",
+      "tests_run": 26,
+      "unit_tests": 24,
+      "integration_tests": 2,
+      "elapsed_seconds": 17.389,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -40,7 +57,7 @@
     "ffprobe": "ffprobe version 9.0.1 Copyright (c) 2007-2026 the FFmpeg developers",
     "av1an": "av1an 0.5.2-unstable (rev Homebrew) (Release)",
     "SvtAv1EncApp": "SVT-AV1 v4.2.0 (release)",
-    "aomenc": "Usage: /opt/homebrew/bin/aomenc <options> -o dst_filename src_filename",
+    "aomenc": "Usage: aomenc <options> -o dst_filename src_filename",
     "mkvmerge": "mkvmerge v102.0 ('Little Houses') 64-bit"
   },
   "helper_sha256": {
@@ -49,36 +66,43 @@
   },
   "package_sha256": {
     "av1an_helper_core/__init__.py": "88f12f77b341c540248a672db2c3e9bd2beab2ac2d0de1685af2d7426cb03180",
-    "av1an_helper_core/cli.py": "d6873edca7844e4f1078757dab16c5afaac04ce00b1721cd6bc52b7a28a0bc60",
+    "av1an_helper_core/audio_selection.py": "0545043d53ec9ce73cf578f4a21ab6093b51f59e3d4c5199f3400032ee6ddc30",
+    "av1an_helper_core/cli.py": "4705aeeaa5bea6ecf22c3ae349c5b7b67f2de7eacdbe46692fa1f7919103d700",
     "av1an_helper_core/encoders.py": "a309deb71a1ec6ea1755ca45a7385e2348b6c8560d4a02e41cfdc3de2d192eab",
     "av1an_helper_core/grain.py": "35ae72e2698826c07db4d733916b888a732e98d09ceb45af38cb83b4b38120e1",
-    "av1an_helper_core/legacy.py": "44cdd989467fb52d2c0cbfdfc860eee5317dd36319c1a9b8576e6a80826084b7",
-    "av1an_helper_core/media.py": "c2041484c1f9257886c8ce94c83dd8f5bc339b24e0731d9cac400e6ca997f06f",
+    "av1an_helper_core/legacy.py": "685a350076ee2a9380323afaad1df5fc242bae1629868a3e506ee21281b43a94",
+    "av1an_helper_core/media.py": "0035eebbd94b5cb5110efb92755ec9f5fd71d04d8d5600d46ae7f49096ba362d",
     "av1an_helper_core/models.py": "e659ea320fff7e618b6ba1b78d26705f4065bd8c1ae6ed9c0ecbcc0b43c3e197",
     "av1an_helper_core/planning.py": "52371df439347c984e14238a571c469bae6dbecebb92f17e698f724e4bd285d5",
     "av1an_helper_core/processes.py": "e21daf9c3627aca9c442fad3c3d57f3658407966706030a56bdc226cd39e7d7a",
     "av1an_helper_core/retained.py": "3a21f814229e9551341ff80b3f55b3220651dc3e7c772ba117ca4986d452c196",
     "av1an_helper_core/storage.py": "22b25ce97e4f7ee8bfbd5cb435856233c3ddb04a557112c3136efed6a2b711b9",
     "av1an_helper_core/tools.py": "3d5a68b164135c483455e85550d6e44cbdb80b92e2adbc0980bee08c97c976ac",
-    "av1an_helper_core/vmaf.py": "b689498e469a3d80b0c6b48bcc90055d8de1fa86641017060e8ab7d9164c8b61",
-    "av1an_helper_core/workflows.py": "d12159f1a59fce189cc9d5c3fe07c7d48921ec83e692deccc6fadc867814f963"
+    "av1an_helper_core/vmaf.py": "433d3671e46381bef1060d98708be710fd4e22722ff8da35084ee3de7c6358c0",
+    "av1an_helper_core/workflows.py": "0992f0923f050bf2ba8867d885e2fd4c32551a4ef571b74775f8f2d04d240eb6"
   },
   "test_sha256": {
-    "test_av1an_helper.py": "e1bf4fcb14aae0c81752e43ea75fdec1a66a897ef1026ca66c4a1d3030a8664a",
-    "test_vmaf.py": "4b8e7a9ff928d649f2cef77b001b89c8912ddd1354143b06e00820d3a9c409a7",
-    "test_cli.py": "0050bd957a024afe94531157e2b60d96e25fbcec931f108bcfff961bb4a3cb53"
+    "test_audio_selection.py": "ccbeb5fe4e57e0c483879544a1b50c950e2da5f4ef6f9d8838b11c3dcd9a792a",
+    "test_av1an_helper.py": "b1b2b719db453af2d3f048b58689bcded3ca1d52f899499e6c6427c8181f2a9a",
+    "test_cli.py": "0050bd957a024afe94531157e2b60d96e25fbcec931f108bcfff961bb4a3cb53",
+    "test_vmaf.py": "92f511ada7674d4441bb9cbbfedbf31b5ca917ddde41096540c1fe6e7ca25604"
   },
+  "additional_checks": [
+    "All 111 unit tests rerun after the final unknown-SAR compatibility adjustment.",
+    "Python 3.10 syntax compatibility for package modules and test files.",
+    "git diff --check."
+  ],
   "notes": [
-    "Both original integration suites also passed against a frozen mechanical-extraction checkpoint (106 cases).",
-    "Final helper, VMAF, and CLI/manifest integration suites used real FFmpeg and encoders; no tests were skipped.",
-    "Sparse ASS subtitle and attachment sampling is omitted for Matroska-to-Matroska audio preflights; source/final auxiliary streams are retained.",
-    "The auxiliary-stream regression measures real FFmpeg I/O for FLAC copy and Opus; subtitle/container changes and retained timeout diagnostics are also exercised.",
-    "Short resume permits encoder capability/version queries but rejects actual encoder execution in its integration guard.",
-    "Recovery and resume preserve the retained manifest, selected input, and encoded chunks.",
+    "All four suites used real FFmpeg and encoders for integration cases; no tests were skipped.",
+    "Exact source SAR 160:177 was preserved through fresh encoding, selected audio, resume, and recovery with and without VMAF.",
+    "Metadata-only AV1 repairs in MKV, MP4, and WebM preserved every compressed video packet SHA-256 hash and every decoded frame timestamp/count, with square-pixel controls.",
+    "A simulated muxer that did not retain SAR blocked publication, preserved the source and previous destination, and retained finalization diagnostics.",
+    "Standalone VMAF rejected a known SAR mismatch without changing either media file, including with --overwrite; a separately repaired copy completed ordinary analysis.",
+    "Unknown SAR is permissive for analysis and explicitly recorded in diagnostics/reports; equivalent rational spellings compare exactly.",
+    "Auxiliary streams, attachment hashes, chapters, audio selection, and dispositions passed the existing verification and integration checks.",
+    "Recovery and resume preserved retained sources and compressed media; completed video chunks were reused.",
     "Both entry points were exercised from another working directory with Unicode and quoted filenames.",
-    "All sources parse with the Python 3.10 grammar; execution testing used Python 3.13 on macOS.",
-    "Linux affinity and cgroup quota behavior was exercised with mocked fixtures on macOS.",
-    "VMAF supports progressive SDR 8/10-bit YUV 4:2:0.",
+    "Linux affinity and cgroup quota behavior was exercised with mocked fixtures on macOS; other operating systems are not claimed as integration-tested.",
     "Synthetic test media were temporary; workspace media were not encoded or modified."
   ]
 }

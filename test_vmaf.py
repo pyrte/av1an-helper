@@ -233,6 +233,52 @@ class VmafUnits(unittest.TestCase):
         with self.assertRaisesRegex(helper_models.EncodeError, "color_range"):
             helper_vmaf.check_comparison(self.video(color_range="tv"), self.video(color_range="pc"))
 
+    def test_aspect_ratios_compare_exact_reduced_fractions(self):
+        helper_vmaf.check_comparison(self.video(sample_aspect_ratio="160:177"),
+                                     self.video(sample_aspect_ratio="320/354"))
+        for actual in ("1:1", "160001:177000"):
+            with self.subTest(actual=actual), self.assertRaisesRegex(helper_models.EncodeError, "aspect-ratio mismatch") as error:
+                helper_vmaf.check_comparison(self.video(sample_aspect_ratio="160:177"), self.video(sample_aspect_ratio=actual))
+            self.assertIn(f"reference SAR 160:177; distorted SAR {actual}", str(error.exception))
+            self.assertIn("stream-copy remux", str(error.exception))
+            self.assertIn("width/height * SAR", str(error.exception))
+            self.assertNotIn("color normalization", str(error.exception))
+
+    def test_unknown_aspect_is_permissive_but_explicit(self):
+        for unknown in (None, "N/A", "unknown", "unspecified", "reserved", "0:1"):
+            for before, after in ((unknown, "160:177"), ("160:177", unknown), (unknown, unknown)):
+                with self.subTest(before=before, after=after):
+                    reference, distorted = self.video(sample_aspect_ratio=before), self.video(sample_aspect_ratio=after)
+                    helper_vmaf.check_comparison(reference, distorted)
+                    status = helper_vmaf.aspect_compatibility(reference["streams"][0], distorted["streams"][0])
+                    self.assertEqual(status["status"], "unknown")
+                    self.assertIn("could not be established", status["note"])
+        for bad in ("1:0", "-1:1", "garbage"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(helper_models.EncodeError, "Invalid distorted SAR"):
+                helper_vmaf.check_comparison(self.video(), self.video(sample_aspect_ratio=bad))
+
+    def test_unknown_aspect_is_recorded_in_log_and_summary(self):
+        config = self.config()
+        work = self.root / "analysis"
+        work.mkdir()
+        timeline = {"count": 2, "start_time": 0, "duration": 2 / 24, "timestamps": [0, 1 / 24]}
+        def score(command, directory, log, update):
+            with log.open("a") as report:
+                update("progress=end", report, .5)
+            return .5
+        with patch.object(helper_vmaf, "probe", return_value=self.video(sample_aspect_ratio="0:1")), \
+             patch.object(helper_vmaf, "decoded_timeline", return_value=timeline), \
+             patch.object(helper_vmaf, "validate_timelines", return_value=.001), \
+             patch.object(helper_vmaf, "stream_process", side_effect=score), \
+             patch.object(helper_vmaf, "load_vmaf_scores", return_value=({}, [100, 100])), \
+             patch.object(helper_vmaf, "captured", return_value="FFmpeg test"), \
+             patch.object(helper_vmaf, "publish_vmaf_reports") as publish, redirect_stdout(io.StringIO()):
+            helper_vmaf.run_vmaf(config, self.source, self.video(sample_aspect_ratio="160:177"),
+                                 {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}, work, 1, "test")
+        summary = publish.call_args.args[3]
+        self.assertEqual(summary["aspect_compatibility"]["status"], "unknown")
+        self.assertIn("could not be established", (work / "vmaf.log").read_text())
+
     def test_timeline_rounding_accepts_offsets_but_rejects_drift_and_drop(self):
         before = {"count": 3, "period": 1 / 24, "normalized": [0, 1 / 24, 2 / 24], "duration": .125}
         after = {"count": 3, "period": 1 / 24, "normalized": [0, .042, .083], "duration": .125}
@@ -374,6 +420,27 @@ class VmafIntegration(unittest.TestCase):
                 _, stderr = self.run_helper(expected=1)
                 self.assertIn(error, stderr)
                 self.assertFalse(self.output.with_name(self.output.stem + ".vmaf.summary.json").exists())
+
+    def test_aspect_mismatch_does_not_change_media_and_repaired_copy_scores(self):
+        reference = self.root / "anamorphic-reference.mkv"
+        self.command([self.ffmpeg, "-v", "error", "-i", str(self.source), "-map", "0", "-c:v", "ffv1",
+                      "-vf", "scale=708:480,setsar=160/177:max=100000", str(reference)])
+        self.source = reference
+        self.transcode("-vf", "setsar=1")
+        original = self.source.read_bytes(), self.output.read_bytes()
+        for options in ((), ("--overwrite",)):
+            _, stderr = self.run_helper(*options, expected=1)
+            self.assertIn("reference SAR 160:177; distorted SAR 1:1", stderr)
+            self.assertIn("stream-copy remux", stderr)
+            self.assertEqual((self.source.read_bytes(), self.output.read_bytes()), original)
+            self.assertFalse(self.output.with_name(self.output.stem + ".vmaf.summary.json").exists())
+        repaired = self.root / "repaired-copy.mkv"
+        self.command([self.ffmpeg, "-v", "error", "-i", str(self.output), "-map", "0", "-c", "copy",
+                      "-aspect:v:0", "4:3", str(repaired)])
+        self.output = repaired
+        self.run_helper()
+        self.assertEqual(self.summary()["aspect_compatibility"]["status"], "compatible")
+        self.assertGreater(self.summary()["statistics"]["mean"], 99)
 
     def test_dropped_truncated_and_retimed_frames_are_incomplete(self):
         for options in (("-vf", "select=not(eq(n\\,20))", "-fps_mode", "passthrough"),

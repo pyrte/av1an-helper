@@ -13,7 +13,7 @@ import statistics
 import tempfile
 import time
 from typing import Any
-from .media import probe, streams
+from .media import aspect_ratio_text, parse_aspect_ratio, probe, streams
 from .models import Config, EncodeError
 from .processes import captured, stream_process
 from .storage import paths_alias, publish
@@ -91,13 +91,29 @@ def check_comparison(reference: dict[str, Any], distorted: dict[str, Any]) -> No
     if first and second and abs(first - second) > max(first, second) * 0.0001:
         raise EncodeError(f"VMAF frame cadence mismatch: {first:g} -> {second:g}; no FPS conversion is performed")
     unknown = {None, "unknown", "unspecified", "reserved"}
-    for key in ("color_range", "color_space", "color_transfer", "color_primaries", "chroma_location", "sample_aspect_ratio"):
+    for key in ("color_range", "color_space", "color_transfer", "color_primaries", "chroma_location"):
         a, b = before.get(key), after.get(key)
         if key == "color_range":
             a = "pc" if before.get("pix_fmt") == "yuvj420p" else a
             b = "pc" if after.get("pix_fmt") == "yuvj420p" else b
         if a not in unknown and b not in unknown and a != b:
             raise EncodeError(f"VMAF incompatible {key}: {a!r} -> {b!r}; no color normalization is performed")
+    aspect_compatibility(before, after)
+
+
+def aspect_compatibility(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    reference = parse_aspect_ratio(before.get("sample_aspect_ratio"), "reference SAR")
+    distorted = parse_aspect_ratio(after.get("sample_aspect_ratio"), "distorted SAR")
+    values = f"reference SAR {aspect_ratio_text(reference)}; distorted SAR {aspect_ratio_text(distorted)}"
+    if reference is not None and distorted is not None and reference != distorted:
+        raise EncodeError(f"VMAF aspect-ratio mismatch: {values}. For corresponding, unresized pictures, "
+                          "repair a separate copy with a stream-copy remux using -aspect:v:0 and the reference DAR "
+                          "(width/height * SAR), then re-run VMAF. Analysis never modifies media.")
+    known = reference is not None and distorted is not None
+    return {"status": "compatible" if known else "unknown",
+            "reference_sar": aspect_ratio_text(reference), "distorted_sar": aspect_ratio_text(distorted),
+            "note": ("Exact rational SAR equality established: " if known else
+                     "Aspect compatibility could not be established because SAR is unknown: ") + values}
 
 
 def vmaf_command(reference: Path, distorted: Path, ffmpeg: str, threads: int) -> list[str]:
@@ -336,6 +352,9 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
         distorted_info = probe(config.output, tools["ffprobe"])
         check_comparison(reference_info, distorted_info)
         before, after = comparison_video(reference_info), comparison_video(distorted_info)
+        aspect = aspect_compatibility(before, after)
+        with log.open("a", encoding="utf-8") as report:
+            report.write(aspect["note"] + "\n")
         original = decoded_timeline(reference, tools["ffprobe"], before, work, log)
         encoded = decoded_timeline(config.output, tools["ffprobe"], after, work, log)
         tolerance = validate_timelines(original, encoded, before, after)
@@ -373,6 +392,7 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
                    "resolved_threads": threads, "thread_selection_reason": reason,
                    "comparison_pixel_format": VMAF_PIX_FORMAT, "n_subsample": 1,
                    "reference_video": before, "encoded_video": after,
+                   "aspect_compatibility": aspect,
                    "decoded_reference_frame_count": total, "decoded_encoded_frame_count": encoded["count"],
                    "reference_start_time_seconds": original["start_time"],
                    "encoded_start_time_seconds": encoded["start_time"], "duration_seconds": original["duration"],

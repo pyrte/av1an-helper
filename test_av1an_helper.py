@@ -7,6 +7,7 @@ from copy import deepcopy
 from contextlib import redirect_stdout, redirect_stderr
 from av1an_helper_core.models import replace_config as replace
 from decimal import Decimal
+from fractions import Fraction
 import argparse
 import hashlib
 import io
@@ -60,6 +61,143 @@ class UnitTests(unittest.TestCase):
                             {"index": 1, "codec_type": "audio", "codec_name": "flac", "channels": channels,
                              "channel_layout": layout, "sample_rate": "48000", "tags": {"language": "fra", "title": "Soundtrack"},
                              "disposition": {"default": 1, "forced": 0}}], "format": {"duration": "2.000"}}
+
+    def test_aspect_ratio_parsing_is_exact_and_reduced(self):
+        for value in ("160:177", "320:354", "160/177", " 320/354 "):
+            with self.subTest(value=value):
+                self.assertEqual(helper_media.parse_aspect_ratio(value), Fraction(160, 177))
+        for value in (None, "", "N/A", "unknown", "unspecified", "reserved", "0:1", "0/1"):
+            with self.subTest(value=value):
+                self.assertIsNone(helper_media.parse_aspect_ratio(value))
+        for value in ("1", "1.0:1", "1:0", "0/0", "-1:1", "1:-1", "-1:-1", "1:2:3", "1/x", 1):
+            with self.subTest(value=value), self.assertRaisesRegex(helper_models.EncodeError, "Invalid.*SAR"):
+                helper_media.parse_aspect_ratio(value)
+        self.assertEqual(helper_media.display_aspect_ratio({"width": 708, "height": 480}, Fraction(160, 177)), Fraction(4, 3))
+        self.assertEqual(helper_media.display_aspect_ratio({"width": 320, "height": 192}, Fraction(160, 177)), Fraction(800, 531))
+        with self.assertRaisesRegex(helper_models.EncodeError, "dimensions"):
+            helper_media.display_aspect_ratio({"width": 708, "height": 0}, Fraction(160, 177))
+
+    def test_invalid_source_sar_fails_before_dependencies_or_work(self):
+        info = self.audio_info()
+        info["streams"][0]["sample_aspect_ratio"] = "1:0"
+        with patch.object(helper_workflows, "probe", return_value=info), \
+             patch.object(helper_workflows, "dependencies") as dependencies, \
+             patch.object(helper_workflows, "create_workdir") as work, redirect_stderr(io.StringIO()):
+            self.assertEqual(helper_workflows.encode_file(self.config("--crf", "30")), 1)
+        dependencies.assert_not_called()
+        work.assert_not_called()
+
+    def test_finalization_sar_fast_path_and_unknown_source(self):
+        info = self.audio_info()
+        for expected, actual in (("160:177", "320/354"), (None, "1:1"), ("0:1", None), ("1:1", "1/1")):
+            info["streams"][0]["sample_aspect_ratio"] = expected
+            encoded = deepcopy(info)
+            encoded["streams"][0].update(codec_name="av1", sample_aspect_ratio=actual)
+            staged = self.root / "encoded.mkv"
+            with self.subTest(expected=expected, actual=actual), \
+                 patch.object(helper_media, "probe", return_value=encoded), \
+                 patch.object(helper_media, "captured") as remux, redirect_stdout(io.StringIO()):
+                self.assertEqual(helper_media.finalize_metadata(staged, self.config("--crf", "30"), info,
+                                                               {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}), staged)
+                remux.assert_not_called()
+
+    def test_finalization_restores_missing_or_different_sar_with_exact_dar(self):
+        info = self.audio_info()
+        info["streams"][0].update(width=708, height=480, sample_aspect_ratio="160:177")
+        for actual in (None, "0:1", "1:1"):
+            encoded = deepcopy(info)
+            encoded["streams"][0].update(codec_name="av1", sample_aspect_ratio=actual)
+            with self.subTest(actual=actual), patch.object(helper_media, "probe", return_value=encoded), \
+                 patch.object(helper_media, "captured") as remux, redirect_stdout(io.StringIO()) as stdout:
+                result = helper_media.finalize_metadata(self.root / "encoded.mkv", self.config("--crf", "30"), info,
+                                                       {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"})
+            self.assertEqual(result.name, "named.mkv")
+            command = remux.call_args.args[0]
+            self.assertEqual(command[command.index("-aspect:v:0") + 1], "4:3")
+            self.assertEqual(command[command.index("-c") + 1], "copy")
+            self.assertIn("Restoring source SAR", stdout.getvalue())
+        encoded["streams"][0]["width"] = 704
+        with patch.object(helper_media, "probe", return_value=encoded), patch.object(helper_media, "captured") as remux, \
+             self.assertRaisesRegex(helper_models.EncodeError, "width changed"):
+            helper_media.finalize_metadata(self.root / "encoded.mkv", self.config("--crf", "30"), info,
+                                           {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"})
+        remux.assert_not_called()
+
+    def test_sar_restoration_combines_with_auxiliary_metadata_and_dispositions(self):
+        info = self.audio_info()
+        info["streams"][0]["sample_aspect_ratio"] = "160:177"
+        info["streams"].append({"index": 2, "codec_type": "attachment", "extradata_hash": "SHA256:abc",
+                                "tags": {"filename": "font.ttf"}})
+        encoded = deepcopy(info)
+        encoded["streams"].pop()
+        encoded["streams"][0].update(codec_name="av1", sample_aspect_ratio="1:1")
+        encoded["streams"][1]["disposition"]["default"] = 0
+        for extension in ("mkv", "mp4"):
+            config = replace(self.config("--crf", "30"), output=self.root / f"output.{extension}")
+            with self.subTest(extension=extension), patch.object(helper_media, "probe", return_value=encoded), \
+                 patch.object(helper_media, "captured") as remux, redirect_stdout(io.StringIO()):
+                helper_media.finalize_metadata(self.root / f"encoded.{extension}", config, info,
+                                               {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"})
+            remux.assert_called_once()
+            command = remux.call_args.args[0]
+            for token in ("-aspect:v:0", "800:531", "1:t?", "1:s?", "-map_chapters", "-disposition:a:0", "default"):
+                self.assertIn(token, command)
+            if extension == "mp4":
+                self.assertIn("handler_name=Soundtrack", command)
+
+    def test_output_sar_verification_uses_original_video_and_requires_exact_equality(self):
+        source = self.audio_info()
+        original = {**source["streams"][0], "sample_aspect_ratio": "160:177"}
+        encoded = deepcopy(source)
+        encoded["streams"][0].update(codec_name="av1", sample_aspect_ratio="320/354")
+        config = self.config("--crf", "30")
+        helper_media.verify_output(source, encoded, config, reference_video=original)
+        for actual in (None, "0:1", "1:1", "160001:177000"):
+            encoded["streams"][0]["sample_aspect_ratio"] = actual
+            with self.subTest(actual=actual), self.assertRaisesRegex(helper_models.EncodeError, "expected 160:177; actual"):
+                helper_media.verify_output(source, encoded, config, reference_video=original)
+        helper_media.verify_output(source, encoded, config)  # Unknown source SAR remains permissive.
+
+    def test_original_sar_survives_selection_and_blocks_publication_if_remux_loses_it(self):
+        source = self.audio_info()
+        source["streams"][0]["sample_aspect_ratio"] = "160:177"
+        selected = deepcopy(source)
+        selected["streams"][0]["sample_aspect_ratio"] = "1:1"
+        selected_path = self.root / "selected-input.mkv"
+        selected_path.touch()
+        config = self.config("--crf", "30", "--audio-tracks", "0", "--overwrite")
+        config.output.write_bytes(b"previous output")
+        prepared = replace(config, input=selected_path, audio_tracks=None)
+        encoded = deepcopy(selected)
+        encoded["streams"][0]["codec_name"] = "av1"
+        with patch.object(helper_workflows, "probe", side_effect=[source, encoded]), \
+             patch.object(helper_workflows, "dependencies", return_value={"ffmpeg": "ffmpeg", "ffprobe": "ffprobe", "av1an": "av1an"}), \
+             patch.object(helper_workflows, "grain_preflight"), patch.object(helper_workflows, "audio_preflight"), \
+             patch.object(helper_workflows, "prepare_selection", return_value=(prepared, selected)), \
+             patch.object(helper_workflows, "run_av1an"), patch.object(helper_media, "probe", return_value=encoded), \
+             patch.object(helper_media, "captured") as remux, patch.object(helper_workflows, "publish") as publish, \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+            result = helper_workflows.execute_job(config)
+        self.assertEqual(result.exit_code, 1)
+        self.assertEqual(result.failure_stage, "verification")
+        self.assertFalse(result.media_published)
+        publish.assert_not_called()
+        self.assertIn("-aspect:v:0", remux.call_args.args[0])
+        self.assertIn("expected 160:177; actual 1:1", stderr.getvalue())
+        self.assertIn("Verification failed", (result.workdir / "finalization.log").read_text())
+        self.assertEqual(config.output.read_bytes(), b"previous output")
+        self.assertEqual(self.source.read_bytes(), b"")
+
+    def test_sar_restoration_appears_in_dry_run_without_writes(self):
+        source = self.audio_info()
+        source["streams"][0].update(width=708, height=480, sample_aspect_ratio="160:177")
+        before = set(self.root.iterdir())
+        with patch.object(helper_workflows, "probe", return_value=source), \
+             patch.object(helper_workflows, "dependencies", return_value={"ffmpeg": "ffmpeg", "ffprobe": "ffprobe", "av1an": "av1an"}), \
+             redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(helper_workflows.encode_file(self.config("--crf", "30", "--dry-run")), 0)
+        self.assertIn("-aspect:v:0 4:3", stdout.getvalue())
+        self.assertEqual(set(self.root.iterdir()), before)
 
     def test_rate_control_requires_correct_arguments(self):
         for arguments in [(), ("--mode", "vbr"), ("--crf", "30", "--video-bitrate", "2000"),
@@ -1348,6 +1486,91 @@ sys.exit(99)
                 self.assertFalse(output.exists())
                 self.assertFalse(list(work.glob("audio-check.*")))
                 self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), source_hash)
+
+    def test_35_aspect_remux_containers_preserves_packets_and_decoded_timing(self):
+        tools = {name: shutil.which(name) for name in ("ffmpeg", "ffprobe")}
+        for expected_sar, wrong_sar in (("160:177", "1/1"), ("1:1", "160/177")):
+            source = self.root / ("aspect-source-" + expected_sar.replace(":", "-") + ".mkv")
+            self.run_command(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=708x480:rate=24:duration=0.25",
+                              "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.25", "-vf", "setsar=" + expected_sar.replace(":", "/") + ":max=100000",
+                              "-c:v", "ffv1", "-c:a", "libopus", "-disposition:a:0", "default", str(source)])
+            source_info = helper_media.probe(source, tools["ffprobe"])
+            source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+            for extension in ("mkv", "mp4", "webm"):
+                with self.subTest(sar=expected_sar, extension=extension):
+                    work = self.root / ("aspect-" + expected_sar.replace(":", "-") + "-" + extension)
+                    work.mkdir()
+                    staged = work / ("encoded." + extension)
+                    self.run_command(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0", "-vf", "setsar=" + wrong_sar + ":max=100000",
+                                      "-c:v", "libaom-av1", "-cpu-used", "8", "-crf", "45", "-threads", "2", "-c:a", "copy", str(staged)])
+                    config = helper_legacy.get_config(helper_legacy.make_parser().parse_args(
+                        ["-i", str(source), "-o", str(work / ("output." + extension)), "--crf", "35"]))
+                    def packets(path):
+                        result = self.run_command(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+                                                   "-show_data_hash", "sha256", "-show_entries", "packet=data_hash", "-of", "json", str(path)])
+                        return json.loads(result.stdout)["packets"]
+                    def frames(path):
+                        result = self.run_command(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_frames",
+                                                   "-show_entries", "frame=best_effort_timestamp_time,pkt_duration_time", "-of", "json", str(path)])
+                        return json.loads(result.stdout)["frames"]
+                    original_packets, original_frames = packets(staged), frames(staged)
+                    staged_hash = hashlib.sha256(staged.read_bytes()).hexdigest()
+                    repaired = helper_media.finalize_metadata(staged, config, source_info, tools)
+                    self.assertNotEqual(repaired, staged)
+                    result = helper_media.probe(repaired, tools["ffprobe"])
+                    self.assertEqual(result["streams"][0]["sample_aspect_ratio"], expected_sar)
+                    helper_media.verify_output(source_info, result, config)
+                    self.assertEqual(packets(repaired), original_packets)
+                    self.assertEqual(frames(repaired), original_frames)
+                    self.assertEqual(len(original_frames), 6)
+                    self.assertEqual(hashlib.sha256(staged.read_bytes()).hexdigest(), staged_hash)
+            self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), source_hash)
+
+    def test_36_anamorphic_encode_selection_resume_recovery_with_and_without_vmaf(self):
+        source = self.root / "anamorphic-original.mkv"
+        self.run_command(["ffmpeg", "-v", "error", "-i", str(self.source), "-map", "0", "-c", "copy", "-c:v", "ffv1",
+                          "-vf", "scale=708:480,setsar=160/177:max=100000", str(source)])
+        original_info = helper_media.probe(source, shutil.which("ffprobe"))
+        self.assertEqual(original_info["streams"][0]["sample_aspect_ratio"], "160:177")
+        original_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        for analyze in (False, True):
+            with self.subTest(vmaf=analyze):
+                name = "anamorphic-vmaf" if analyze else "anamorphic-no-vmaf"
+                extra = ("--audio-tracks", "2", "--concat", "ffmpeg", "--chunk-method", "hybrid")
+                if analyze:
+                    extra += ("--vmaf", "--vmaf-threads", "2")
+                output = self.encode(name, source=source, extra=extra)
+                work = next(self.root.glob(f".{name}.encode-*"))
+                config = helper_legacy.get_config(helper_legacy.make_parser().parse_args(
+                    ["-i", str(source), "-o", str(output), "--crf", "35", "--audio", "opus", "--audio-tracks", "2", "--overwrite"]))
+                helper_media.verify_output(original_info, helper_media.probe(output, shutil.which("ffprobe")), config)
+                if analyze:
+                    summary = json.loads(output.with_name(output.stem + ".vmaf.summary.json").read_text())
+                    self.assertEqual(summary["aspect_compatibility"]["status"], "compatible")
+                # Simulate a retained assembly that lost SAR; manifests continue
+                # to identify the original and selected source files exactly.
+                encoded = work / "encoded.mkv"
+                damaged = work / "wrong-aspect.mkv"
+                self.run_command(["ffmpeg", "-v", "error", "-i", str(encoded), "-map", "0", "-c", "copy",
+                                  "-aspect:v:0", "5:3", str(damaged)])
+                damaged.replace(encoded)
+                retained_hash = hashlib.sha256(encoded.read_bytes()).hexdigest()
+                packet_hashes = self.packet_hashes(encoded)
+                chunk_hashes = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (work / "av1an" / "encode").iterdir()}
+                for operation in ("recover", "resume"):
+                    destination = self.root / f"{name}-{operation}.mkv"
+                    args = [operation, str(work), "-o", str(destination)]
+                    if operation == "resume":
+                        args += ["--concat", "ffmpeg", "--vmaf", "--vmaf-threads", "2"]
+                    result = self.run_command([sys.executable, str(self.script), *args])
+                    self.assertIn("Restoring source SAR", result.stdout)
+                    info = helper_media.probe(destination, shutil.which("ffprobe"))
+                    helper_media.verify_output(original_info, info, replace(config, output=destination))
+                    self.assertEqual(self.packet_hashes(destination), packet_hashes)
+                    self.assertEqual(chunk_hashes, {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in chunk_hashes})
+                    if operation == "recover":
+                        self.assertEqual(hashlib.sha256(encoded.read_bytes()).hexdigest(), retained_hash)
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), original_hash)
 
     def test_34_audio_preflight_still_rejects_subtitle_container_changes(self):
         source = self.root / "ass-subtitles-for-mp4.mkv"

@@ -11,8 +11,9 @@ from .audio_selection import (AudioSelectionContext, AudioTrackIdentity,
                               capture_reference, resolve_selection)
 from .encoders import build_command
 from .grain import grain_preflight, verify_grain
-from .media import (audio_preflight, check_input, finalize_metadata, output_audio_layout,
-                    prepare_selection, probe, selected_audio, selection_command, verify_output)
+from .media import (aspect_ratio_text, audio_preflight, check_input, display_aspect_ratio,
+                    finalize_metadata, output_audio_layout, parse_aspect_ratio,
+                    prepare_selection, probe, selected_audio, selection_command, streams, verify_output)
 from .models import Config, EncodeError, EncodeJob, JobPlan, JobResult, replace_config as replace
 from .processes import run_av1an
 from .retained import begin_state, check_resume, prepare_state, set_stage
@@ -70,6 +71,12 @@ def print_audio_plan(config: Config, info: dict[str, Any]) -> None:
 
 def preview_encode(job: EncodeJob, tools: dict[str, str]) -> None:
     config, info = job.prepared, job.prepared_info
+    video = streams(job.reference_info, "video")[0]
+    sar = parse_aspect_ratio(video.get("sample_aspect_ratio"), "source SAR")
+    if sar is not None:
+        print(f"Dry run: preserve source SAR {aspect_ratio_text(sar)}; if assembled SAR is missing or differs, "
+              f"stream-copy remux with -aspect:v:0 {aspect_ratio_text(display_aspect_ratio(video, sar))}, "
+              "then re-probe and verify exact SAR before publication.")
     if config.recover_workdir:
         print(f"Dry run: repair and verify {config.recover_workdir / ('encoded' + config.output.suffix.lower())}, then publish {config.output}")
         return
@@ -153,6 +160,10 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
                     print(reason, flush=True)
                 config = replace(config, audio_tracks=resolution.indices)
         check_input(info, config)
+        reference_videos = streams(reference_info, "video")
+        if len(reference_videos) != 1:
+            raise EncodeError("Original source must have exactly one video stream")
+        parse_aspect_ratio(reference_videos[0].get("sample_aspect_ratio"), "source SAR")
         if dynamic_selection and audio_selection.reference is None:
             audio_selection.reference = capture_reference(config, info)
             print(f"Audio selection reference: {config.input}", flush=True)
@@ -198,9 +209,10 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
             job, staged = assemble_fresh(job, tools, work, grain_cache if grain_cache is not None else set())
         prepared, prepared_info = job.prepared, job.prepared_info
         stage = "finalization"
-        staged = finalize_metadata(staged, prepared, prepared_info, tools)
+        reference_video = streams(job.reference_info, "video")[0]
+        staged = finalize_metadata(staged, prepared, prepared_info, tools, reference_video=reference_video)
         stage = "verification"
-        verify_output(prepared_info, probe(staged, tools["ffprobe"]), prepared)
+        verify_output(prepared_info, probe(staged, tools["ffprobe"]), prepared, reference_video=reference_video)
         verify_grain(staged, prepared, tools, work)
         set_stage(work, "verified")
         stage = "publication"
@@ -223,6 +235,12 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
               if published else "\nEncoding interrupted.", file=sys.stderr)
         return JobResult(130, config.output, work, stage, published)
     except (EncodeError, OSError) as exc:
+        if work is not None and stage in {"finalization", "verification"}:
+            try:
+                with (work / "finalization.log").open("a", encoding="utf-8") as log:
+                    log.write(f"{stage.capitalize()} failed: {exc}\n")
+            except OSError:
+                pass
         mark_failure(work, "failed")
         print(f"Encoding succeeded; {'VMAF' if stage == 'vmaf' else stage} failed. Completed output preserved: {config.output}\nError: {exc}"
               if published else f"Error: {exc}", file=sys.stderr)

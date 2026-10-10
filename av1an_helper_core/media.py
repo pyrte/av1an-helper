@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from fractions import Fraction
 from av1an_helper_core.models import replace_config as replace
 import json
 import math
 from pathlib import Path
+import re
 from typing import Any
 from .models import Config, EncodeError
 from .processes import captured, stream_process
@@ -47,6 +49,35 @@ def streams(info: dict[str, Any], kind: str) -> list[dict[str, Any]]:
     return [s for s in info.get("streams", []) if s.get("codec_type") == kind]
 
 
+def parse_aspect_ratio(value: Any, label: str = "sample aspect ratio (SAR)") -> Fraction | None:
+    """Read exact ffprobe ratios without assuming that unspecified pixels are square."""
+    if value is None or (isinstance(value, str) and value.strip().lower() in
+                         {"", "n/a", "unknown", "unspecified", "reserved"}):
+        return None
+    match = re.fullmatch(r"([0-9]+)[:/]([0-9]+)", value.strip()) if isinstance(value, str) else None
+    if not match or int(match[2]) == 0:
+        raise EncodeError(f"Invalid {label}: {value!r}; expected positive N:D or N/D with a nonzero denominator")
+    numerator, denominator = int(match[1]), int(match[2])
+    return Fraction(numerator, denominator) if numerator else None
+
+
+def aspect_ratio_text(ratio: Fraction | None) -> str:
+    return f"{ratio.numerator}:{ratio.denominator}" if ratio is not None else "unknown"
+
+
+def display_aspect_ratio(video: dict[str, Any], sar: Fraction) -> Fraction:
+    width, height = video.get("width"), video.get("height")
+    if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
+        raise EncodeError(f"Cannot compute display aspect ratio from video dimensions {width!r}x{height!r}")
+    return Fraction(width, height) * sar
+
+
+def verify_dimensions(original: dict[str, Any], encoded: dict[str, Any]) -> None:
+    for key in ("width", "height"):
+        if original.get(key) != encoded.get(key):
+            raise EncodeError(f"Video {key} changed unexpectedly: {original.get(key)} -> {encoded.get(key)}")
+
+
 def selected_audio(info: dict[str, Any], config: Config) -> list[tuple[int, dict[str, Any]]]:
     tracks = streams(info, "audio")
     indices = range(len(tracks)) if config.audio_tracks is None else config.audio_tracks
@@ -80,6 +111,7 @@ def check_input(info: dict[str, Any], config: Config) -> None:
     videos = streams(info, "video")
     if len(videos) != 1 or videos[0].get("disposition", {}).get("attached_pic"):
         raise EncodeError("Input must have exactly one video stream and no cover-art video streams")
+    parse_aspect_ratio(videos[0].get("sample_aspect_ratio"), "source SAR")
     if streams(info, "data"):
         raise EncodeError("Input contains data streams that av1an cannot preserve; remux the intended streams first")
     audio = selected_audio(info, config)
@@ -224,14 +256,19 @@ def verify_attachments(source: dict[str, Any], output: dict[str, Any]) -> None:
         raise EncodeError(f"Attachments missing or changed: {missing}; unexpected or changed attachments: {extra}")
 
 
-def verify_output(source: dict[str, Any], output: dict[str, Any], config: Config) -> None:
+def verify_output(source: dict[str, Any], output: dict[str, Any], config: Config, *,
+                  reference_video: dict[str, Any] | None = None) -> None:
     videos = streams(output, "video")
     if len(videos) != 1 or videos[0].get("codec_name") != "av1":
         raise EncodeError("Output must contain exactly one AV1 video stream")
-    original_video = streams(source, "video")[0]
-    for key in ("width", "height"):
-        if original_video.get(key) != videos[0].get(key):
-            raise EncodeError(f"Video {key} changed unexpectedly")
+    original_video = reference_video if reference_video is not None else streams(source, "video")[0]
+    verify_dimensions(original_video, videos[0])
+    expected = parse_aspect_ratio(original_video.get("sample_aspect_ratio"), "source SAR")
+    if expected is not None:
+        actual = parse_aspect_ratio(videos[0].get("sample_aspect_ratio"), "output SAR")
+        if expected != actual:
+            raise EncodeError(f"Video SAR mismatch: expected {aspect_ratio_text(expected)}; actual {aspect_ratio_text(actual)}; "
+                              "output cannot be published with incorrect picture proportions")
     verify_audio(source, output, config)
     before, after = streams(source, "subtitle"), streams(output, "subtitle")
     if [s.get("codec_name") for s in before] != [s.get("codec_name") for s in after]:
@@ -303,12 +340,29 @@ def audio_preflight(config: Config, info: dict[str, Any], tools: dict[str, str],
     sample.unlink()
 
 
-def finalize_metadata(staged: Path, config: Config, info: dict[str, Any], tools: dict[str, str]) -> Path:
+def finalize_metadata(staged: Path, config: Config, info: dict[str, Any], tools: dict[str, str], *,
+                      reference_video: dict[str, Any] | None = None) -> Path:
     metadata = container_metadata(config, info)
     # av1an skips its auxiliary-track mux when the input has no audio. Restore
     # source subtitles/attachments/chapters explicitly after --audio-tracks none.
     restore_extras = not streams(info, "audio")
     encoded_info = probe(staged, tools["ffprobe"])
+    original_video = reference_video if reference_video is not None else streams(info, "video")[0]
+    expected = parse_aspect_ratio(original_video.get("sample_aspect_ratio"), "source SAR")
+    aspect = []
+    if expected is not None:
+        videos = streams(encoded_info, "video")
+        if len(videos) != 1:
+            raise EncodeError("Assembled output must contain exactly one video stream")
+        actual = parse_aspect_ratio(videos[0].get("sample_aspect_ratio"), "assembled output SAR")
+        message = f"Video SAR: expected {aspect_ratio_text(expected)}; observed {aspect_ratio_text(actual)}."
+        if actual != expected:
+            verify_dimensions(original_video, videos[0])
+            dar = display_aspect_ratio(original_video, expected)
+            aspect = ["-aspect:v:0", aspect_ratio_text(dar)]
+            message += f" Restoring source SAR with a stream-copy remux (DAR {aspect_ratio_text(dar)})."
+        print(message, flush=True)
+        (staged.parent / "finalization.log").write_text(message + "\n", encoding="utf-8")
     try:
         verify_attachments(info, encoded_info)
     except EncodeError:
@@ -323,7 +377,7 @@ def finalize_metadata(staged: Path, config: Config, info: dict[str, Any], tools:
         for before, after in zip(original_audio, encoded_audio) for flag in ("default", "forced"))
     if repair_dispositions:
         print("Restoring audio dispositions with a stream-copy remux...", flush=True)
-    if not metadata and not restore_extras and not repair_dispositions:
+    if not metadata and not restore_extras and not repair_dispositions and not aspect:
         return staged
     named = staged.with_name("named" + staged.suffix)
     command = [tools["ffmpeg"], "-nostdin", "-v", "error", "-i", str(staged)]
@@ -332,5 +386,5 @@ def finalize_metadata(staged: Path, config: Config, info: dict[str, Any], tools:
                     "-map_metadata", "1", "-map_chapters", "1"]
     else:
         command += ["-map", "0", "-map_metadata", "0", "-map_chapters", "0"]
-    captured(command + ["-c", "copy", *metadata, *selection_dispositions(config, info), "-y", str(named)], timeout=3600)
+    captured(command + ["-c", "copy", *aspect, *metadata, *selection_dispositions(config, info), "-y", str(named)], timeout=3600)
     return named

@@ -156,7 +156,7 @@ This mode requires only Python, FFmpeg with libvmaf and framesync `ts_sync_mode`
 
 `encode --vmaf-threads auto` uses explicit `--workers * --threads`, capped at available logical CPUs; automatic workers (`0`) use all available CPUs. `max` also selects all available CPUs. An integer overrides the count without capping. CPU detection tries process affinity, `os.process_cpu_count()`, then `os.cpu_count()`, and falls back to one CPU. Detectable Linux cgroup quotas, including inherited limits, cap availability. The console records the count and reason. Decoding and filtering also consume CPU resources.
 
-Both streams use `yuv420p10le`, AVTB time bases, and independently normalized starting timestamps. Comparison currently supports progressive SDR 8/10-bit YUV 4:2:0. Dimensions, nominal cadence, and explicit color characteristics must agree. HDR, other pixel formats, interlacing, and substantive timing differences produce an error; no resizing, FPS conversion, deinterlacing, or tone mapping is performed. Missing color tags are assumed compatible and recorded. A full ffprobe decode of both streams checks frame counts and every presentation timestamp before scoring; this adds two decoding passes. Starting offsets and small container timestamp rounding are accepted. Validated streams use nearest-timestamp synchronization to avoid pairing a frame with its predecessor solely because of rounding. Every frame is scored (`n_subsample=1`), padding is disabled, and the final score count must match both decoded counts.
+Both streams use `yuv420p10le`, AVTB time bases, and independently normalized starting timestamps. Comparison currently supports progressive SDR 8/10-bit YUV 4:2:0. Dimensions, known sample aspect ratios (SAR), nominal cadence, and explicit color characteristics must agree. SAR is compared as an exact fraction, so `160:177` and `320:354` are equivalent. A genuine mismatch reports, for example, `reference SAR 160:177; distorted SAR 1:1` with a stream-copy repair hint. Unknown SAR remains permissible, but the log and summary explicitly record that aspect compatibility could not be established. HDR, other pixel formats, interlacing, and substantive timing differences produce an error; no resizing, FPS conversion, deinterlacing, or tone mapping is performed. Missing color tags are assumed compatible and recorded. A full ffprobe decode of both streams checks frame counts and every presentation timestamp before scoring; this adds two decoding passes. Starting offsets and small container timestamp rounding are accepted. Validated streams use nearest-timestamp synchronization to avoid pairing a frame with its predecessor solely because of rounding. Every frame is scored (`n_subsample=1`), padding is disabled, and the final score count must match both decoded counts.
 
 Progress lines show FFmpeg processed frames, percentage, average processing FPS, elapsed time, and ETA. Scores are available only after FFmpeg finalizes the comparison, so there is no running mean. On completion the console displays arithmetic mean, population standard deviation, min/max/median, interpolated P0.1/P1/P5/P10/P50/P95/P99 cutoffs, separate 0.1%/1%/5% low means with sample counts, percentages strictly below 95/90/80/70, and the five worst frame indices with source timestamps. Statistics are frame weighted and their definitions appear in the reports.
 
@@ -171,6 +171,54 @@ Use `--vmaf-log '/path/to/quality.log'` to produce `quality.log`, `quality.frame
 Film grain uses normal FFmpeg decoder grain application. Grain settings from the current encode or a validated reuse manifest are recorded. Standalone analysis and legacy recovery without provenance report original encoder settings as unknown. Reconstructed grain may differ from source noise, so use quality metrics alongside visual evaluation.
 
 Implementation references: [Netflix's FFmpeg examples](https://github.com/Netflix/vmaf/blob/master/resource/doc/ffmpeg.md), [FFmpeg libvmaf implementation](https://github.com/FFmpeg/FFmpeg/blob/master/libavfilter/vf_libvmaf.c), [FFmpeg progress documentation](https://ffmpeg.org/ffmpeg.html#toc-Generic-options), and [Python CPU APIs](https://docs.python.org/3/library/os.html#os.process_cpu_count).
+
+## Picture proportions and existing encodes
+
+Encode, resume, and recovery preserve a known original source SAR before publishing, with or without VMAF. If assembly drops or changes it, the shared finalizer restores it in a stream-copy remux, combined with any other required metadata repairs. It checks the original stored dimensions and re-probes the result for exact SAR equality. A muxer that drops or approximates the ratio causes verification to fail before publication; diagnostics remain in `finalization.log` in the retained working directory. Audio-selection intermediates do not replace the original video's expected SAR. Unknown source SAR does not imply square pixels or trigger a repair. Malformed explicit source ratios fail before encoding.
+
+For an already-published encode, repair a separate copy before running analysis. This metadata repair assumes corresponding, unresized pictures; it cannot reverse a stretch baked into the pixels. Probe both files and confirm matching stored width and height and a known original SAR:
+
+```sh
+ffprobe -v error -select_streams v:0 \
+  -show_entries stream=width,height,sample_aspect_ratio,display_aspect_ratio \
+  -of json 'original.mkv'
+ffprobe -v error -select_streams v:0 \
+  -show_entries stream=width,height,sample_aspect_ratio,display_aspect_ratio \
+  -of json 'existing.av1.mkv'
+```
+
+Compute the exact display aspect ratio (DAR) from the original metadata: `DAR = width / height * SAR`. FFmpeg's [`-aspect` option](https://ffmpeg.org/ffmpeg.html#Video-Options) takes DAR. For example, **only if** the probe shows 708x480 and SAR 160:177, DAR is 4:3. Compute it for your actual source:
+
+```sh
+DAR=$(python3 - 'original.mkv' <<'PY'
+import json, subprocess, sys
+from fractions import Fraction
+from av1an_helper_core.media import parse_aspect_ratio
+info = json.loads(subprocess.check_output([
+    'ffprobe', '-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height,sample_aspect_ratio', '-of', 'json', sys.argv[1]]))
+video = info['streams'][0]
+sar = parse_aspect_ratio(video.get('sample_aspect_ratio'))
+if sar is None:
+    raise SystemExit('Source SAR is unknown; no repair ratio can be inferred.')
+dar = Fraction(video['width'], video['height']) * sar
+print(f'{dar.numerator}:{dar.denominator}')
+PY
+)
+```
+
+Run the computation from the helper directory. After it succeeds, stream-copy to a new filename in a container compatible with the retained tracks, check that repaired SAR equals the original exactly, then analyze that copy:
+
+```sh
+ffmpeg -nostdin -i 'existing.av1.mkv' -map 0 -map_metadata 0 -map_chapters 0 \
+  -c copy -aspect:v:0 "$DAR" -n 'existing.av1.repaired.mkv'
+ffprobe -v error -select_streams v:0 \
+  -show_entries stream=width,height,sample_aspect_ratio,display_aspect_ratio \
+  -of json 'existing.av1.repaired.mkv'
+python3 av1an_helper.py vmaf 'original.mkv' 'existing.av1.repaired.mkv'
+```
+
+Review audio/subtitle dispositions after a manual remux, especially when no retained audio track is default. Standalone VMAF never repairs media, and its `--overwrite` flag only replaces reports.
 
 ## Audio layout and output checks
 
@@ -307,17 +355,17 @@ Sources: [mkvmerge locale handling](https://mkvtoolnix.download/doc/mkvmerge.htm
 
 ## Tests
 
-Keep the launchers, package, and tests together. The suites cover 79 helper cases and 30 VMAF cases. Helper regressions include sparse ASS subtitles with selected FLAC copy/Opus audio, bounded sample I/O, attachment preservation, subtitle/container incompatibility, and retained timeout diagnostics. `test_cli.py` adds 15 unit contracts and 6 real workflows for CLI equivalence/scoping, output intent, help, manifest validation/atomicity, both launcher names from another working directory with Unicode paths, no-write dry runs, short reuse without encoding, saved selection/provenance, and published-media protection.
+Keep the launchers, package, and tests together. The suites cover 89 helper cases and 34 VMAF cases. Helper regressions include sparse ASS subtitles with selected FLAC copy/Opus audio, bounded sample I/O, attachment preservation, subtitle/container incompatibility, and retained timeout diagnostics. Aspect-ratio checks cover exact parsing, preservation of the original SAR through selection and reuse, publication failure, MKV/MP4/WebM packet and timing preservation, square-pixel controls, and standalone mismatch/copy repair. `test_cli.py` adds 15 unit contracts and 6 real workflows for CLI equivalence/scoping, output intent, help, manifest validation/atomicity, both launcher names from another working directory with Unicode paths, no-write dry runs, short reuse without encoding, saved selection/provenance, and published-media protection.
 
 `test_audio_selection.py` adds 24 unit contracts and 2 real batch workflows covering structure changes, title/language matching, ambiguous and missing metadata, fallback ordering/deduplication, first-usable reference capture, failure policies, batch isolation, dry runs, copy/Opus audio content, and saved mappings/resume.
 
-Run all 100 unit tests:
+Run all 111 unit tests:
 
 ```sh
 python3 -m unittest test_av1an_helper.UnitTests test_vmaf.VmafUnits test_cli.CliUnits test_audio_selection.SelectionUnits -q
 ```
 
-Run all 156 cases, including the 56 real integration cases:
+Run all 170 cases, including the 59 real integration cases:
 
 ```sh
 python3 test_av1an_helper.py --integration
