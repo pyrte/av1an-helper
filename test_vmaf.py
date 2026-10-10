@@ -218,7 +218,7 @@ class VmafUnits(unittest.TestCase):
         for text in ("[dist][ref]libvmaf", "n_threads=14", "n_subsample=1", "shortest=1",
                      "repeatlast=0", "log_path=vmaf.frames.json", "ts_sync_mode=nearest"):
             self.assertIn(text, graph)
-        self.assertEqual(graph.count("settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p10le"), 2)
+        self.assertEqual(graph.count("settb=AVTB,setpts=N,format=yuv420p10le"), 2)
         for flag in ("-an", "-sn", "-dn", "-progress"):
             self.assertIn(flag, command)
         self.assertNotIn(str(ref), graph)
@@ -288,6 +288,19 @@ class VmafUnits(unittest.TestCase):
             helper_vmaf.validate_timelines(before, {**after, "normalized": [0, .042, .07]}, video, video)
         with self.assertRaisesRegex(helper_models.EncodeError, "frame counts differ"):
             helper_vmaf.validate_timelines(before, {**after, "count": 2}, video, video)
+
+    def test_timeline_failure_prevents_frame_index_comparison(self):
+        work = self.root / "bad-timeline"
+        work.mkdir()
+        reference = {"count": 3, "period": 1 / 24, "normalized": [0, .042, .083], "duration": .125}
+        for distorted, error in (({**reference, "count": 2}, "frame counts differ"),
+                                  ({**reference, "normalized": [0, .042, .103]}, "timing mismatch")):
+            with self.subTest(error=error), patch.object(helper_vmaf, "probe", return_value=self.video()), \
+                 patch.object(helper_vmaf, "decoded_timeline", side_effect=[reference, distorted]), \
+                 patch.object(helper_vmaf, "stream_process") as score, self.assertRaisesRegex(helper_models.EncodeError, error):
+                helper_vmaf.run_vmaf(self.config(), self.source, self.video(),
+                                     {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}, work, 1, "test")
+            score.assert_not_called()
 
     def test_dry_run_writes_nothing(self):
         config = self.config("--dry-run")
@@ -452,6 +465,28 @@ class VmafIntegration(unittest.TestCase):
                 _, stderr = self.run_helper(expected=1)
                 self.assertTrue(any(word in stderr for word in ("frame counts differ", "timing mismatch", "cadence mismatch")), stderr)
                 self.assertFalse(self.output.with_name(self.output.stem + ".vmaf.summary.json").exists())
+
+    def test_last_frame_rounding_preserves_every_score_and_frame_pair(self):
+        self.transcode()
+        self.run_helper()
+        report_path = self.output.with_name(self.output.stem + ".vmaf.frames.json")
+        baseline = json.loads(report_path.read_text())["frames"]
+        for offset in (-1, 1):
+            with self.subTest(last_frame_offset_ms=offset):
+                self.transcode("-vf", f"settb=1/1000,setpts=PTS+if(eq(N\\,47)\\,{offset}\\,0)",
+                               "-enc_time_base", "1:1000", "-fps_mode", "passthrough")
+                original = self.source.read_bytes(), self.output.read_bytes()
+                self.run_helper("--overwrite")
+                summary = self.summary()
+                raw = json.loads(report_path.read_text())
+                self.assertEqual(summary["decoded_reference_frame_count"], 48)
+                self.assertEqual(summary["decoded_encoded_frame_count"], 48)
+                self.assertEqual(summary["statistics"]["frame_count"], 48)
+                self.assertEqual(len(raw["frames"]), 48)
+                for expected, actual in zip(baseline, raw["frames"]):
+                    self.assertAlmostEqual(expected["metrics"]["vmaf"], actual["metrics"]["vmaf"], places=6)
+                self.assertEqual(summary["frame_alignment"], "decoded_presentation_index_after_timestamp_validation")
+                self.assertEqual((self.source.read_bytes(), self.output.read_bytes()), original)
 
     def test_only_report_protection_and_overwrite_never_change_media(self):
         self.transcode()

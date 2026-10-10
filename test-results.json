@@ -1,17 +1,23 @@
 {
   "validation_date": "2026-10-09",
   "status": "passed",
+  "scope": "VMAF final-frame EOF rounding fix: all units, full VMAF and CLI suites, and the affected anamorphic helper workflow.",
   "tests_run": 170,
-  "unit_tests": 111,
-  "integration_tests": 59,
+  "unit_tests": 147,
+  "integration_tests": 23,
+  "counts_note": "Execution counts include units repeated by full scripts. This follow-up covers 135 unique cases: 112 units and 23 integrations. The repository now contains 172 cases.",
+  "unique_tests": 135,
+  "unique_unit_tests": 112,
+  "unique_integration_tests": 23,
+  "available_suite_cases": 172,
   "suites": [
     {
-      "name": "original",
-      "command": "python3 test_av1an_helper.py --integration",
-      "tests_run": 89,
-      "unit_tests": 53,
-      "integration_tests": 36,
-      "elapsed_seconds": 199.281,
+      "name": "all_units",
+      "command": "python3 -m unittest test_av1an_helper.UnitTests test_vmaf.VmafUnits test_cli.CliUnits test_audio_selection.SelectionUnits -q",
+      "tests_run": 112,
+      "unit_tests": 112,
+      "integration_tests": 0,
+      "elapsed_seconds": 0.386,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -19,10 +25,10 @@
     {
       "name": "vmaf",
       "command": "python3 test_vmaf.py --integration",
-      "tests_run": 34,
-      "unit_tests": 19,
-      "integration_tests": 15,
-      "elapsed_seconds": 23.09,
+      "tests_run": 36,
+      "unit_tests": 20,
+      "integration_tests": 16,
+      "elapsed_seconds": 26.636,
       "failures": 0,
       "errors": 0,
       "skipped": 0
@@ -33,23 +39,77 @@
       "tests_run": 21,
       "unit_tests": 15,
       "integration_tests": 6,
-      "elapsed_seconds": 12.183,
+      "elapsed_seconds": 11.544,
       "failures": 0,
       "errors": 0,
       "skipped": 0
     },
     {
-      "name": "audio_selection",
-      "command": "python3 test_audio_selection.py --integration",
-      "tests_run": 26,
-      "unit_tests": 24,
-      "integration_tests": 2,
-      "elapsed_seconds": 17.389,
+      "name": "anamorphic_encode_resume_recovery",
+      "command": "python3 test_av1an_helper.py --integration IntegrationTests.test_36_anamorphic_encode_selection_resume_recovery_with_and_without_vmaf",
+      "tests_run": 1,
+      "unit_tests": 0,
+      "integration_tests": 1,
+      "elapsed_seconds": 10.063,
       "failures": 0,
       "errors": 0,
       "skipped": 0
     }
   ],
+  "baseline_full_regression": {
+    "commit": "1579bc39ebd41f0f71a4d7d2bcc54e967dddffcc",
+    "validation_date": "2026-10-09",
+    "status": "passed",
+    "tests_run": 170,
+    "unit_tests": 111,
+    "integration_tests": 59,
+    "suites": [
+      {
+        "name": "original",
+        "command": "python3 test_av1an_helper.py --integration",
+        "tests_run": 89,
+        "unit_tests": 53,
+        "integration_tests": 36,
+        "elapsed_seconds": 199.281,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "vmaf",
+        "command": "python3 test_vmaf.py --integration",
+        "tests_run": 34,
+        "unit_tests": 19,
+        "integration_tests": 15,
+        "elapsed_seconds": 23.09,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "cli_and_manifest",
+        "command": "python3 test_cli.py --integration",
+        "tests_run": 21,
+        "unit_tests": 15,
+        "integration_tests": 6,
+        "elapsed_seconds": 12.183,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "audio_selection",
+        "command": "python3 test_audio_selection.py --integration",
+        "tests_run": 26,
+        "unit_tests": 24,
+        "integration_tests": 2,
+        "elapsed_seconds": 17.389,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    ]
+  },
   "python_version": "3.13.0",
   "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
   "executables": {
@@ -78,31 +138,41 @@
     "av1an_helper_core/retained.py": "3a21f814229e9551341ff80b3f55b3220651dc3e7c772ba117ca4986d452c196",
     "av1an_helper_core/storage.py": "22b25ce97e4f7ee8bfbd5cb435856233c3ddb04a557112c3136efed6a2b711b9",
     "av1an_helper_core/tools.py": "3d5a68b164135c483455e85550d6e44cbdb80b92e2adbc0980bee08c97c976ac",
-    "av1an_helper_core/vmaf.py": "433d3671e46381bef1060d98708be710fd4e22722ff8da35084ee3de7c6358c0",
+    "av1an_helper_core/vmaf.py": "c21faf66ea9d202a39c9cbf145e67d6eee4f54e7226e5c4213228a81f8bfec14",
     "av1an_helper_core/workflows.py": "0992f0923f050bf2ba8867d885e2fd4c32551a4ef571b74775f8f2d04d240eb6"
   },
   "test_sha256": {
     "test_audio_selection.py": "ccbeb5fe4e57e0c483879544a1b50c950e2da5f4ef6f9d8838b11c3dcd9a792a",
     "test_av1an_helper.py": "b1b2b719db453af2d3f048b58689bcded3ca1d52f899499e6c6427c8181f2a9a",
     "test_cli.py": "0050bd957a024afe94531157e2b60d96e25fbcec931f108bcfff961bb4a3cb53",
-    "test_vmaf.py": "92f511ada7674d4441bb9cbbfedbf31b5ca917ddde41096540c1fe6e7ca25604"
+    "test_vmaf.py": "9b381375ed54de93e813157959cd2e17a85600c3c970c4e65beb3130362e039b"
+  },
+  "real_media_validation": {
+    "status": "complete",
+    "reference_frames": 35464,
+    "encoded_frames": 35464,
+    "scored_frames": 35464,
+    "last_frame_timestamp_difference_ms": 1,
+    "old_scored_frames": 35463,
+    "media_modified": false,
+    "tail_reproduction": {
+      "decoded_frames": 96,
+      "old_scored_frames": 95,
+      "fixed_scored_frames": 96
+    }
   },
   "additional_checks": [
-    "All 111 unit tests rerun after the final unknown-SAR compatibility adjustment.",
-    "Python 3.10 syntax compatibility for package modules and test files.",
+    "Python 3.10 grammar compatibility for package and tests.",
     "git diff --check."
   ],
   "notes": [
-    "All four suites used real FFmpeg and encoders for integration cases; no tests were skipped.",
-    "Exact source SAR 160:177 was preserved through fresh encoding, selected audio, resume, and recovery with and without VMAF.",
-    "Metadata-only AV1 repairs in MKV, MP4, and WebM preserved every compressed video packet SHA-256 hash and every decoded frame timestamp/count, with square-pixel controls.",
-    "A simulated muxer that did not retain SAR blocked publication, preserved the source and previous destination, and retained finalization diagnostics.",
-    "Standalone VMAF rejected a known SAR mismatch without changing either media file, including with --overwrite; a separately repaired copy completed ordinary analysis.",
-    "Unknown SAR is permissive for analysis and explicitly recorded in diagnostics/reports; equivalent rational spellings compare exactly.",
-    "Auxiliary streams, attachment hashes, chapters, audio selection, and dispositions passed the existing verification and integration checks.",
-    "Recovery and resume preserved retained sources and compressed media; completed video chunks were reused.",
-    "Both entry points were exercised from another working directory with Unicode and quoted filenames.",
-    "Linux affinity and cgroup quota behavior was exercised with mocked fixtures on macOS; other operating systems are not claimed as integration-tested.",
-    "Synthetic test media were temporary; workspace media were not encoded or modified."
+    "Only VMAF implementation code changed in this follow-up; unaffected encoder/audio integration coverage is retained in the prior full-suite baseline.",
+    "All listed regression runs passed without skips.",
+    "Synthetic +/-1 ms final-frame rounding preserved every score and matched all baseline per-frame scores.",
+    "Genuinely dropped/truncated frames and timing drift still fail before scoring; shortest=1 and repeatlast=0 remain enabled.",
+    "Full analysis of the reported existing media completed with 35464 scores after both complete decoded timelines passed validation.",
+    "Reports were published separately; original/reference and encoded media were only read.",
+    "The comparison-only PTS=N clock is recorded in logs and summaries. Original source timestamps remain available for worst-frame reporting.",
+    "No other operating systems are claimed as integration-tested."
   ]
 }

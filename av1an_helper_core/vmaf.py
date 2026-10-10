@@ -117,8 +117,12 @@ def aspect_compatibility(before: dict[str, Any], after: dict[str, Any]) -> dict[
 
 
 def vmaf_command(reference: Path, distorted: Path, ffmpeg: str, threads: int) -> list[str]:
-    graph = (f"[0:v:0]settb=AVTB,setpts=PTS-STARTPTS,format={VMAF_PIX_FORMAT}[ref];"
-             f"[1:v:0]settb=AVTB,setpts=PTS-STARTPTS,format={VMAF_PIX_FORMAT}[dist];"
+    # run_vmaf validates every original timestamp and both frame counts first.
+    # Pair those validated frames by index on a comparison-only clock. With
+    # original PTS, framesync can signal secondary EOF one tick after its last
+    # frame, before a slightly later (but valid) rounded primary timestamp.
+    graph = (f"[0:v:0]settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[ref];"
+             f"[1:v:0]settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[dist];"
              f"[dist][ref]libvmaf=model=version={VMAF_MODEL}:n_threads={threads}:"
              "n_subsample=1:log_fmt=json:log_path=vmaf.frames.json:shortest=1:repeatlast=0:ts_sync_mode=nearest[score]")
     return [ffmpeg, "-hide_banner", "-nostdin", "-nostats", "-xerror", "-i", str(reference),
@@ -358,6 +362,10 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
         original = decoded_timeline(reference, tools["ffprobe"], before, work, log)
         encoded = decoded_timeline(config.output, tools["ffprobe"], after, work, log)
         tolerance = validate_timelines(original, encoded, before, after)
+        with log.open("a", encoding="utf-8") as report:
+            report.write("Decoded frame counts and original timestamps validated. "
+                         "Pairing frames by decoded presentation index on a comparison-only clock (AVTB, PTS=N); "
+                         "no frames added, dropped, or repeated. Media timestamps remain unchanged.\n")
         total = original["count"]
         progress: dict[str, str] = {}
         ended = False
@@ -393,14 +401,16 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
                    "comparison_pixel_format": VMAF_PIX_FORMAT, "n_subsample": 1,
                    "reference_video": before, "encoded_video": after,
                    "aspect_compatibility": aspect,
+                   "frame_alignment": "decoded_presentation_index_after_timestamp_validation",
                    "decoded_reference_frame_count": total, "decoded_encoded_frame_count": encoded["count"],
                    "reference_start_time_seconds": original["start_time"],
                    "encoded_start_time_seconds": encoded["start_time"], "duration_seconds": original["duration"],
                    "elapsed_analysis_seconds": elapsed, "elapsed_total_seconds": time.monotonic() - started,
                    "analysis_fps": total / elapsed if elapsed else 0, "command": command,
-                   "conversions": ["Both time bases normalized to AVTB; starting PTS subtracted independently.",
+                   "conversions": ["Original decoded timelines validated with independently normalized starting timestamps.",
                                    f"Both pixel formats converted to {VMAF_PIX_FORMAT}; no resizing, FPS conversion, or tone mapping.",
-                                   "Nearest timestamp framesync after validating every decoded frame timestamp.",
+                                   "Matching decoded frame indices use a comparison-only AVTB clock (PTS=N) to avoid EOF timestamp rounding loss; "
+                                   "no frames added, dropped, or repeated, and media timestamps remain unchanged.",
                                    f"Container timestamp rounding tolerance: {tolerance:.9f} seconds.",
                                    "Unspecified color tags are assumed compatible; explicit conflicting tags are rejected."],
                    "grain": {"requested_level": config.analysis.grain_provenance[0] if config.analysis.grain_provenance is not None

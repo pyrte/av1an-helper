@@ -2,7 +2,7 @@
 
 Status: implemented on 2026-10-08 in the helper; the refactored implementation now lives in `av1an_helper_core/vmaf.py` with both script names as shared launchers. Continuous full-video comparison, live processing progress, final statistics, normal encodes, recovery, and analysis-only workflows are implemented. See README.md for usage and test_vmaf.py for validation.
 
-Implementation notes: comparison supports progressive SDR 8/10-bit YUV 4:2:0 and uses the shared yuv420p10le format. Every decoded presentation timestamp is checked alongside frame counts. After those checks, `ts_sync_mode=nearest` accounts for harmless container timestamp rounding; this requires a compatible FFmpeg build. Analysis-only accepts specific files. Batches with normal encoding use per-output report names rather than one shared custom log path. Complete reports are published with the summary last; failure diagnostics remain in retained working files.
+Implementation notes: comparison supports progressive SDR 8/10-bit YUV 4:2:0 and uses the shared yuv420p10le format. Every decoded presentation timestamp is checked alongside frame counts. After those checks, corresponding decoded frame indices use a comparison-only AVTB clock (`setpts=N`), preventing both mispairing and premature EOF from harmless container timestamp rounding. Original media timestamps remain unchanged. Analysis-only accepts specific files. Batches with normal encoding use per-output report names rather than one shared custom log path. Complete reports are published with the summary last; failure diagnostics remain in retained working files.
 
 ## CLI
 
@@ -30,21 +30,21 @@ Available CPUs: use Linux process affinity when supported, then `os.process_cpu_
 
 ## FFmpeg comparison
 
-Use the user's original/reference first and encoded/distorted video second. Give libvmaf the distorted stream first, reference second. Normalize both time bases and starting timestamps, and explicitly use a shared supported pixel format. For the current 8-bit original / 10-bit AV1 case, use `yuv420p10le` for both comparison streams.
+Use the user's original/reference first and encoded/distorted video second. Give libvmaf the distorted stream first, reference second. Validate both decoded frame counts and every original presentation timestamp, normalizing starting offsets only for that validation. Then pair validated frames by decoded presentation index on a shared comparison clock, and explicitly use a shared supported pixel format. For the current 8-bit original / 10-bit AV1 case, use `yuv420p10le` for both comparison streams.
 
 Example graph, with the calculated thread count substituted:
 
 ```sh
 ffmpeg -hide_banner -nostdin -nostats \
   -i original.mkv -i encode.mkv \
-  -filter_complex "[0:v:0]settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p10le[ref];[1:v:0]settb=AVTB,setpts=PTS-STARTPTS,format=yuv420p10le[dist];[dist][ref]libvmaf=model=version=vmaf_v0.6.1:n_threads=14:n_subsample=1:log_fmt=json:log_path=vmaf.frames.json:shortest=1:repeatlast=0[score]" \
+  -filter_complex "[0:v:0]settb=AVTB,setpts=N,format=yuv420p10le[ref];[1:v:0]settb=AVTB,setpts=N,format=yuv420p10le[dist];[dist][ref]libvmaf=model=version=vmaf_v0.6.1:n_threads=14:n_subsample=1:log_fmt=json:log_path=vmaf.frames.json:shortest=1:repeatlast=0:ts_sync_mode=nearest[score]" \
   -map '[score]' -an -sn -dn -fps_mode passthrough \
   -progress pipe:1 -stats_period 1 -f null -
 ```
 
 Run subprocesses with argument lists, not shell interpolation. Use a dedicated working directory and the fixed relative `log_path=vmaf.frames.json` so special characters in source/output paths do not require filter-language path escaping. Preserve FFmpeg stderr in the diagnostics log while parsing stdout progress separately; drain both streams to avoid deadlocks.
 
-Preflight checks include matching dimensions, frame cadence, and compatible color characteristics. Do not silently resize, change FPS, tone-map HDR, or normalize a substantive timing difference. Record all comparison conversions in the report. Starting-PTS normalization addresses container offsets; it does not repair missing or reordered frames. Set `shortest=1:repeatlast=0` to prevent padding a shorter input, then verify the scored frame count against both decoded video frame counts. Use known trustworthy counts when available; otherwise count decoded frames. Reject incomplete comparisons rather than accepting a plausible mean. Default to the standard `vmaf_v0.6.1` model and all frames (`n_subsample=1`); unsupported HDR/model cases receive an explicit error.
+Preflight checks include matching dimensions, frame cadence, and compatible color characteristics. Do not silently resize, change FPS, tone-map HDR, or normalize a substantive timing difference. Record all comparison conversions in the report. Starting-PTS normalization addresses container offsets; it does not repair missing or reordered frames. Index alignment is permitted only after the complete original timelines match within the bounded rounding tolerance. Keep `shortest=1:repeatlast=0` to prevent padding, then require the scored count to equal both decoded counts. FFmpeg framesync can otherwise signal secondary EOF one comparison tick after its final timestamp, losing a valid primary final frame that rounds slightly later. Use known trustworthy counts when available; otherwise count decoded frames. Reject incomplete comparisons rather than accepting a plausible mean. Default to the standard `vmaf_v0.6.1` model and all frames (`n_subsample=1`); unsupported HDR/model cases receive an explicit error.
 
 ## Statistics
 
