@@ -226,6 +226,20 @@ class SelectionUnits(unittest.TestCase):
                 self.assertNotIn(f"Audio selection reference: {plan.jobs[0].input}", stdout)
                 self.assertIn("Failed input:", stderr)
 
+    def test_skipped_existing_output_does_not_become_audio_reference(self):
+        infos = [EncodeError("skipped source must not be probed"), probe_info(audio_track("Main")),
+                 probe_info(audio_track("Other"), audio_track("Main"))]
+        plan = self.batch(infos)
+        plan.jobs[0].output.parent.mkdir()
+        plan.jobs[0].output.write_bytes(b"existing output")
+        status, preview, dependencies, stdout, stderr = self.run_batch(plan, infos)
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual([call.args[0].prepared.audio_tracks for call in preview.call_args_list], [(0,), (1,)])
+        self.assertEqual(dependencies.call_count, 2)
+        self.assertIn(f"Audio selection reference: {plan.jobs[1].input}", stdout)
+        self.assertNotIn(f"Audio selection reference: {plan.jobs[0].input}", stdout)
+        self.assertIn("2 planned, 0 failed, 0 not processed, 1 skipped", stdout)
+
     def test_reference_survives_failure_after_validation_and_fallback(self):
         infos = [probe_info(audio_track("Main")),
                  probe_info(audio_track("Alternate"), audio_track("Commentary")),

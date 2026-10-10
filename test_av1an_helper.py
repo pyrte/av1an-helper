@@ -596,12 +596,105 @@ class UnitTests(unittest.TestCase):
         output = self.root / "out"
         output.mkdir()
         (output / "02.av1.mkv").write_bytes(b"existing output")
+        (output / "03.av1.mkv").mkdir()
         arguments = ["-i", str(source), "-o", str(output), "--crf", "30"]
         with patch.object(helper_workflows, "encode_file", side_effect=AssertionError("Encoding started before all paths were checked")), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(helper_cli.main(arguments), 1)
         self.assertFalse((output / "01.av1.mkv").exists())
         self.assertEqual((output / "02.av1.mkv").read_bytes(), b"existing output")
+
+    def test_batch_skips_existing_outputs_with_both_cli_syntaxes(self):
+        source = self.batch_folder()
+        output = self.root / "out"
+        output.mkdir()
+        existing = output / "02.av1.mkv"
+        existing.write_bytes(b"existing output")
+        before = (existing.read_bytes(), existing.stat().st_mtime_ns)
+        commands = [["-i", str(source), "-o", str(output), "--crf", "30"],
+                    ["encode", str(source), "--output-dir", str(output), "--crf", "30"]]
+        for command in commands:
+            for options in ([], ["--fail-fast"], ["--dry-run"], ["--overwrite"]):
+                with self.subTest(command=command, options=options), \
+                     patch.object(helper_workflows, "encode_file", return_value=0) as encode, \
+                     redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(helper_cli.main(command + options), 0)
+                expected = ["01.mkv", "02.mp4", "03.MKV"] if "--overwrite" in options else ["01.mkv", "03.MKV"]
+                self.assertEqual([call.args[0].input.name for call in encode.call_args_list], expected)
+                self.assertIn("0 skipped" if "--overwrite" in options else "1 skipped", stdout.getvalue())
+                self.assertIn("0 failed, 0 not processed", stdout.getvalue())
+                self.assertEqual((existing.read_bytes(), existing.stat().st_mtime_ns), before)
+
+    def test_all_existing_outputs_skip_without_probing_or_dependencies(self):
+        source = self.batch_folder()
+        output = self.root / "out"
+        plan = helper_planning.plan_request(helper_cli.parse_request([
+            "encode", str(source), "--output-dir", str(output), "--crf", "30", "--vmaf"]))
+        output.mkdir()
+        for job in plan.jobs:
+            job.output.write_bytes(b"existing output")
+            for report in helper_vmaf.vmaf_report_paths(job).values():
+                report.write_bytes(b"existing report")
+        before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}
+        for options in ([], ["--fail-fast"], ["--dry-run"]):
+            with self.subTest(options=options), \
+                 patch.object(helper_workflows, "encode_file") as encode, \
+                 patch.object(helper_workflows, "probe") as probe, \
+                 patch.object(helper_workflows, "dependencies") as dependencies, \
+                 redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(helper_cli.main([
+                    "encode", str(source), "--output-dir", str(output), "--crf", "30", "--vmaf", *options]), 0)
+            encode.assert_not_called()
+            probe.assert_not_called()
+            dependencies.assert_not_called()
+            self.assertIn("0 failed, 0 not processed, 3 skipped", stdout.getvalue())
+        self.assertEqual({path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}, before)
+
+    def test_single_file_existing_output_is_a_successful_skip(self):
+        output = self.root / "existing.mkv"
+        output.write_bytes(b"existing output")
+        before = (output.read_bytes(), output.stat().st_mtime_ns)
+        for prefix in (["-i", str(self.source)], ["encode", str(self.source)]):
+            with self.subTest(prefix=prefix), patch.object(helper_workflows, "encode_file") as encode, \
+                 redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(helper_cli.main([*prefix, "-o", str(output), "--crf", "30"]), 0)
+            encode.assert_not_called()
+            self.assertIn("Skipping", stdout.getvalue())
+            self.assertIn("output already exists", stdout.getvalue())
+        self.assertEqual((output.read_bytes(), output.stat().st_mtime_ns), before)
+
+    def test_batch_skips_output_created_while_an_earlier_file_encodes(self):
+        source = self.batch_folder()
+        output = self.root / "out"
+        plan = helper_planning.plan_request(helper_cli.parse_request([
+            "encode", str(source), "--output-dir", str(output), "--crf", "30"]))
+        def encode_file(config):
+            if config == plan.jobs[0]:
+                output.mkdir()
+                plan.jobs[1].output.write_bytes(b"created during batch")
+            return 0
+        with patch.object(helper_workflows, "encode_file", side_effect=encode_file) as encode, \
+             redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(helper_workflows.run_plan(plan), 0)
+        self.assertEqual([call.args[0] for call in encode.call_args_list], [plan.jobs[0], plan.jobs[2]])
+        self.assertIn("2 succeeded, 0 failed, 0 not processed, 1 skipped", stdout.getvalue())
+        self.assertEqual(plan.jobs[1].output.read_bytes(), b"created during batch")
+
+    def test_existing_output_does_not_mask_collisions_or_source_aliases(self):
+        source = self.batch_folder()
+        (source / "01.mp4").touch()
+        output = self.root / "out"
+        output.mkdir()
+        existing = output / "01.av1.mkv"
+        existing.write_bytes(b"existing output")
+        arguments = ["encode", str(source), "--output-dir", str(output), "--crf", "30"]
+        with self.assertRaisesRegex(helper_models.EncodeError, "filename collision"):
+            helper_planning.plan_request(helper_cli.parse_request(arguments))
+        (source / "01.mp4").unlink()
+        existing.unlink()
+        os.link(source / "02.mp4", existing)
+        with self.assertRaisesRegex(helper_models.EncodeError, "replace an input"):
+            helper_planning.plan_request(helper_cli.parse_request(arguments))
 
     def test_batch_failure_policy_and_interrupt_stop(self):
         source = self.batch_folder()
@@ -857,8 +950,8 @@ class IntegrationTests(unittest.TestCase):
         output = self.root / "existing.mkv"
         output.write_bytes(b"existing video")
         command = [sys.executable, str(self.script), "-i", str(self.silent), "-o", str(output), "--crf", "35", "--speed", "12", "--workers", "1"]
-        result = self.run_command(command, expected=1)
-        self.assertIn("already exists", result.stderr)
+        result = self.run_command(command)
+        self.assertIn("output already exists", result.stdout)
         self.assertEqual(output.read_bytes(), b"existing video")
         self.run_command(command + ["--overwrite"])
         self.assert_video_packets(output)
@@ -1213,6 +1306,29 @@ sys.exit(99)
         self.assertIn("first.av1.webm", result.stdout)
         self.assertIn("second.av1.webm", result.stdout)
         self.assertFalse(output.exists())
+
+    def test_25b_directory_batch_skips_existing_outputs_and_can_be_rerun(self):
+        for script in (self.script, self.script.with_name("av1an_helper2.py")):
+            with self.subTest(script=script):
+                source = self.root / (script.stem + " skip inputs")
+                source.mkdir()
+                (source / "01 skipped.mkv").write_bytes(b"invalid source must not be probed")
+                shutil.copy2(self.silent, source / "02 remaining.mkv")
+                output = self.root / (script.stem + " skip outputs")
+                output.mkdir()
+                existing = output / "01 skipped.av1.mkv"
+                existing.write_bytes(b"preserve existing output")
+                before = (existing.read_bytes(), existing.stat().st_mtime_ns)
+                command = [sys.executable, str(script), "encode", str(source), "--output-dir", str(output),
+                           "--crf", "35", "--speed", "12", "--workers", "1", "--chunk-method", "hybrid", "--concat", "ffmpeg"]
+                result = self.run_command(command)
+                self.assertIn("1 succeeded, 0 failed, 0 not processed, 1 skipped", result.stdout)
+                self.assertEqual((existing.read_bytes(), existing.stat().st_mtime_ns), before)
+                self.assert_video_packets(output / "02 remaining.av1.mkv")
+                preserved = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}
+                result = self.run_command(command + ["--fail-fast"])
+                self.assertIn("0 succeeded, 0 failed, 0 not processed, 2 skipped", result.stdout)
+                self.assertEqual({path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}, preserved)
 
 
     def grain_source(self):

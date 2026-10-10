@@ -10,6 +10,7 @@ from .encoders import validate_video
 from .models import (Config, EncodeError, ExecutionOptions,
                      JobPlan, RecoverRequest, Request, ResumeRequest, VideoOptions,
                      VmafRequest)
+from .storage import should_skip_encode
 from .vmaf import validate_vmaf_paths, vmaf_report_paths
 
 CONTAINERS = {".mkv", ".webm", ".mp4"}
@@ -46,7 +47,7 @@ def validate_file(config: Config) -> None:
         raise EncodeError(f"Output is not a regular file: {destination}")
     if config.vmaf_only and not destination.is_file():
         raise EncodeError(f"Existing distorted video does not exist: {destination}")
-    if not config.vmaf_only and destination.exists() and not config.overwrite:
+    if config.operation in {"resume", "recover"} and destination.exists() and not config.overwrite:
         raise EncodeError(f"Output already exists; use --overwrite to replace it: {destination}")
     parent = destination.parent
     while not parent.exists():
@@ -81,7 +82,7 @@ def validate_file(config: Config) -> None:
             raise EncodeError(f"Original reference does not exist: {reference}")
         if reference == destination or (destination.exists() and os.path.samefile(reference, destination)):
             raise EncodeError("Output would replace the original reference")
-    if config.vmaf:
+    if config.vmaf and not should_skip_encode(config):
         validate_vmaf_paths(config, [source, destination, config.reference_input or source])
 def discover_inputs(source: Path, output_dir: Path, recursive: bool) -> list[Path]:
     """Snapshot the batch before writing outputs; prune output and hidden trees."""
@@ -215,7 +216,7 @@ def plan_request(request: Request) -> JobPlan:
     if reference is not None:
         media.append(reference)
     for job in jobs:
-        if job.vmaf:
+        if job.vmaf and not should_skip_encode(job):
             validate_vmaf_paths(job, media)
             for target in vmaf_report_paths(job).values():
                 key = str(target.resolve()).casefold()

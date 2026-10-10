@@ -59,6 +59,10 @@ def make_parser(full_help: bool = False) -> argparse.ArgumentParser:
     rate.add_argument("--video-bitrate", type=legacy.positive_int, metavar="KBPS", help="two-pass target video bitrate in integer kbps")
     encode.add_argument("--encoder", choices=("svt-av1", "libaom"), default="svt-av1", help="encoder (default: svt-av1)")
     encode.add_argument("--speed", type=int, help="SVT preset 0..13 (default: 6); libaom speed 0..6 (default: 4)")
+    encode.add_argument("--workers", type=worker_option, default=0, metavar="auto|N",
+                        help="parallel av1an workers (default: auto; 0 also means auto); set explicitly to override automatic selection")
+    encode.add_argument("--threads", type=legacy.positive_int, default=2,
+                        help="per-worker SVT --lp parallelism level (1..6 on recent versions), or libaom thread count (1..64); default: 2")
     encode.add_argument("--audio", choices=("copy", "opus"), default="copy", help="kept audio track handling (default: copy)")
     encode.add_argument("--audio-tracks", type=legacy.audio_track_selection, default="all", metavar="all|none|0,2",
                         help="zero-based audio indices in output order (default: all); batches match titles/languages "
@@ -76,8 +80,6 @@ def make_parser(full_help: bool = False) -> argparse.ArgumentParser:
     advanced.add_argument("--film-grain", type=int, default=0, metavar="0..50", help=help_text("native encoder-specific grain level (default: 0/off)"))
     advanced.add_argument("--grain-denoise", action="store_true", help=help_text("denoise the encoded base; requires positive --film-grain"))
     advanced.add_argument("--opus-remap-surround", action="store_true", help=help_text("explicitly relabel side surround channels as back channels without mixing"))
-    advanced.add_argument("--workers", type=worker_option, default=0, metavar="auto|N", help=help_text("parallel av1an workers (default: auto; 0 also means auto)"))
-    advanced.add_argument("--threads", type=legacy.positive_int, default=2, help=help_text("encoder threads per worker, 1..64 (default: 2)"))
     advanced.add_argument("--bit-depth", type=int, choices=(8, 10), default=10, help=help_text("YUV 4:2:0 output bit depth (default: 10)"))
     advanced.add_argument("--chunk-method", choices=("hybrid", "select", "segment", "bestsource", "lsmash", "ffms2", "dgdecnv"), help=help_text("otherwise let av1an choose an available method"))
     advanced.add_argument("--concat", choices=("auto", "mkvmerge", "ffmpeg"), default="auto", help=help_text("chunk muxer; auto prefers mkvmerge for Matroska"))

@@ -7,6 +7,10 @@ import shutil
 from .models import Config, EncodeError
 
 
+def should_skip_encode(config: Config) -> bool:
+    return config.operation == "encode" and not config.overwrite and config.output.is_file()
+
+
 def recover_encoded(config: Config, work: Path) -> Path:
     retained = config.recover_workdir / ("encoded" + config.output.suffix.lower())
     staged = work / retained.name

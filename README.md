@@ -53,7 +53,7 @@ The positional input accepts an existing file or directory. Use `-o` for an expl
 
 Directory discovery recognizes `.mkv`, `.mp4`, `.webm`, `.mov`, `.m4v`, `.avi`, `.mxf`, `.wmv`, `.flv`, `.ts`, `.mts`, `.m2ts`, `.mpg`, `.mpeg`, `.vob`, `.ogv`, `.ogm`, `.3gp`, and `.ivf`, regardless of extension case. Other files and hidden files/directories are ignored. Recursive scanning does not follow directory symlinks. If the output directory is inside the input directory, it is excluded from discovery. A batch requires different input/output roots; a specific file may output to its own parent directory with a different filename.
 
-All output paths are checked before the first encode. Filename collisions, existing outputs without `--overwrite`, blocked output directories, and outputs that alias any source are rejected. Each file retains the existing container, metadata, audio-selection, and layout checks. Numeric audio selections adapt across the batch using the reference tracks described below.
+All output paths are checked before the first encode. Filename collisions, blocked output directories, and outputs that alias any source are rejected. Fresh encodes skip files whose output already exists unless `--overwrite` is set, so rerunning a directory batch continues with the remaining files. Skips are logged and counted separately in the batch summary; they are successful no-ops, including when every output exists or `--fail-fast` is set. Skipped files are not probed, encoded, or analyzed with VMAF, and their outputs and reports are left alone. Each remaining file retains the existing container, metadata, audio-selection, and layout checks. Numeric audio selections adapt across the batch using the reference tracks described below.
 
 By default a batch continues after a file fails, prints the failed inputs and a final summary, and exits with status 1 if any file failed. Use `--fail-fast` to stop on the first failure. Ctrl+C stops the batch immediately with status 130. `--dry-run` previews every planned file without creating outputs. Resume/recovery working-directory options require a specific file rather than a directory batch.
 
@@ -95,7 +95,7 @@ python3 av1an_helper.py encode "input.mkv" -o "output.mkv" \
 
 `--audio-tracks` uses **zero-based audio indices**, counting only audio tracks, rather than the absolute stream IDs shown by ffprobe. The printed track summary shows both numbers. `--audio-tracks 2,0` puts original audio track 2 first and track 0 second in the output; `--audio-tracks none` removes all audio; `--audio-tracks all` is the default. Add `--dry-run` to an ordinary command with the default selection to inspect all available audio tracks before choosing them.
 
-In a directory batch, a numeric selection automatically records a reference from the **first file that passes probing and input validation**. It records the selected titles and languages in requested order and the complete ordered audio structure (titles, languages, codecs, channel counts/layouts, sample rates, and default/forced flags). Earlier failed files follow the normal batch failure policy. The reference stays fixed even if that file later fails encoding, and lasts only for this batch. Single-file commands, `all`, `none`, resume, and recovery keep their existing selection behavior.
+In a directory batch, a numeric selection automatically records a reference from the **first unskipped file that passes probing and input validation**. It records the selected titles and languages in requested order and the complete ordered audio structure (titles, languages, codecs, channel counts/layouts, sample rates, and default/forced flags). Earlier failed files follow the normal batch failure policy. The reference stays fixed even if that file later fails encoding, and lasts only for this batch. Single-file commands, `all`, `none`, resume, and recovery keep their existing selection behavior.
 
 Later files with the same audio structure use the recorded indices. When the structure changes, the helper searches for each selected title, ignoring case and extra whitespace and requiring the recorded language when known. A blank/missing title uses `handler_name` when available. Missing or ambiguous title matches fall back to **all audio tracks in that selection's recorded language**, which may include commentary or alternate mixes. Successful title matches are kept. Each fallback expands in source audio order at its position in the requested list, and duplicate indices are removed while preserving first occurrence. ISO 639-2 language aliases are equivalent. Missing, blank, and `und` languages cannot support fallback; if a title cannot be resolved and no usable language fallback exists, that file fails before encoding.
 
@@ -107,7 +107,7 @@ Selecting a list or `none` first creates a **temporary stream-copy remux** with 
 
 ## Options
 
-The default `encode --help` shows common settings; `encode --help-all` includes every option in the table. Advanced options remain usable without a separate enable flag.
+The default `encode --help` shows common settings, including `--workers` and `--threads`; `encode --help-all` includes every option in the table. Advanced options remain usable without a separate enable flag.
 
 | Encoding option | Meaning / default |
 |---|---|
@@ -130,7 +130,7 @@ The default `encode --help` shows common settings; `encode --help-all` includes 
 | `--grain-denoise` | Opt in to denoising the encoded base; requires positive grain |
 | `--opus-remap-surround` | Explicitly relabel side surround as back surround without mixing; requires Opus |
 | `--workers` | Av1an workers: `auto` (default), a positive integer, or `0` as an auto alias |
-| `--threads` | Encoder threads per worker, 1–64; default 2 |
+| `--threads` | Per-worker encoder setting, default 2: SVT `--lp` parallelism level (1–6 on recent versions), or libaom thread count (1–64) |
 | `--bit-depth` | YUV 4:2:0 output: `10` (default) or `8` |
 | `--chunk-method` | Optional explicit av1an source/chunk method; otherwise automatic |
 | `--concat` | `auto` (default), `mkvmerge`, or `ffmpeg`; explicit mkvmerge requires Matroska |
@@ -143,6 +143,14 @@ The default `encode --help` shows common settings; `encode --help-all` includes 
 CRF and speed values are encoder-specific; equal numbers do not imply equal quality or encoding speed. Libaom's public `--crf` option maps to `--end-usage=q --cq-level=...`. Its one-pass quality mode is explicitly selected even though av1an normally defaults aom to two passes.
 
 VBR targets are approximate video averages, not total file bitrate or a maximum. Av1an performs its two passes per chunk; this does not provide the same global bit allocation as a monolithic whole-file two-pass encode. Audio and container overhead increase final file size. Opus uses unconstrained VBR (`-vbr on`), so its actual bitrate can differ from the requested target.
+
+## Encoding CPU and memory usage
+
+`--workers` sets the number of chunks encoded simultaneously. The default `auto` passes `--workers 0` to Av1an, which estimates a worker count rather than adjusting it to observed CPU usage. Its current SVT heuristic assumes roughly six logical CPUs per worker and also applies an estimated RAM limit. Thus, 16 available logical CPUs can produce only two workers even when CPU and memory capacity remain unused. The selected count appears in Av1an's `Queue ... Workers ...` output. See [Av1an's worker-selection code](https://github.com/rust-av/Av1an/blob/master/av1an-core/src/lib.rs).
+
+Set both options explicitly to retain your concurrency settings when changing commands. For a 1080p SVT encode in a container with 16 logical CPUs and 12 GB RAM, start by testing `--workers 4 --threads 2`, then increase workers while checking sustained encoding FPS, memory use, and swapping. More workers are useful only while throughput improves. Changing these arguments requires a new invocation; it does not reconfigure an active encode.
+
+For SVT, the helper forwards `--threads N` as `--lp N`. Recent SVT versions use levels 1–6, which control threads and picture buffers together; the value is not a literal thread count or CPU limit. Higher levels can increase both CPU and RAM use. For libaom, `--threads N` maps directly to its thread-count setting. See [SVT's thread-management documentation](https://github.com/AOMediaCodec/SVT-AV1/blob/main/Docs/Parameters.md#1-thread-management-parameters).
 
 ## Full-video VMAF
 
@@ -271,7 +279,7 @@ ISO 639-2 language aliases such as `fra`/`fre` are considered equivalent. MP4 au
 
 Matroska is the most flexible output for preserving tracks. WebM requires Opus/Vorbis audio and WebVTT subtitles and cannot retain attachments. MP4 rejects attachments and any audio/subtitle/metadata combination the muxer cannot preserve. Incompatible combinations fail the preflight; select `.mkv` to retain more source features.
 
-An existing output is left alone unless `--overwrite` is set. Encoding occurs in a unique hidden working directory beside the output. The final file is published only after verification. A failed run retains its logs and working files and exits with status 1; Ctrl+C stops av1an's process group on POSIX and exits with status 130. Successful runs clean up working files unless `--keep-temp` is set. Normal publication without `--overwrite` uses an atomic same-filesystem hard link; the destination filesystem must support hard links.
+Fresh encodes skip an existing output unless `--overwrite` is set, including single-file invocations and dry runs. Skipping checks file existence without verifying the existing media. The helper checks again before starting each file, so outputs created while earlier batch files run are also skipped. Encoding occurs in a unique hidden working directory beside the output. The final file is published only after verification. A failed run retains its logs and working files and exits with status 1; Ctrl+C stops av1an's process group on POSIX and exits with status 130. Successful runs clean up working files unless `--keep-temp` is set. Normal publication without `--overwrite` uses an atomic same-filesystem hard link; the destination filesystem must support hard links.
 
 ## Saved workdirs and short reuse commands
 
@@ -293,7 +301,7 @@ Older workdirs, missing manifests, and unsupported manifest versions use the exp
 
 ## Legacy compatibility
 
-Existing commands without a subcommand retain their parser, defaults, and validation behavior:
+Existing commands without a subcommand retain their parser and defaults, and use the same skip-existing behavior for fresh encodes:
 
 ```sh
 python3 av1an_helper.py -i input.mkv -o output.mkv --crf 28

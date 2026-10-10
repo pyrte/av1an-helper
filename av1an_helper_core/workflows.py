@@ -17,7 +17,7 @@ from .media import (aspect_ratio_text, audio_preflight, check_input, display_asp
 from .models import Config, EncodeError, EncodeJob, JobPlan, JobResult, replace_config as replace
 from .processes import run_av1an
 from .retained import begin_state, check_resume, prepare_state, set_stage
-from .storage import cleanup_workdir, create_workdir, publish, recover_encoded
+from .storage import cleanup_workdir, create_workdir, publish, recover_encoded, should_skip_encode
 from .tools import dependencies, resolve_vmaf_threads
 from .vmaf import (check_comparison, comparison_video, print_vmaf_plan, run_vmaf,
                    validate_vmaf_paths, vmaf_preflight, vmaf_report_paths)
@@ -263,15 +263,23 @@ def encode_file(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
 def run_plan(plan: JobPlan) -> int:
     jobs = plan.jobs
     if not plan.batch:
+        if should_skip_encode(jobs[0]):
+            print(f"Skipping {jobs[0].input}: output already exists: {jobs[0].output}", flush=True)
+            return 0
         return encode_file(jobs[0])
     print(f"Batch: {len(jobs)} video file(s), processed one at a time", flush=True)
     succeeded = 0
+    skipped = 0
     failed = []
     interrupted = False
     grain_cache: set[tuple[Any, ...]] = set()
     audio_selection = AudioSelectionContext()
     for index, config in enumerate(jobs, 1):
         print(f"\n[{index}/{len(jobs)}] {config.input} -> {config.output}", flush=True)
+        if should_skip_encode(config):
+            print(f"Skipping {config.input}: output already exists: {config.output}", flush=True)
+            skipped += 1
+            continue
         if config.operation == "encode" and config.audio_tracks:
             status = encode_file(config, grain_cache if config.film_grain else None,
                                  audio_selection=audio_selection)
@@ -285,9 +293,9 @@ def run_plan(plan: JobPlan) -> int:
                 interrupted = True
             if interrupted or plan.fail_fast:
                 break
-    pending = len(jobs) - succeeded - len(failed)
+    pending = len(jobs) - succeeded - len(failed) - skipped
     label = "Dry-run summary" if plan.dry_run else "Batch summary"
-    print(f"\n{label}: {succeeded} {'planned' if plan.dry_run else 'succeeded'}, {len(failed)} failed, {pending} not processed", flush=True)
+    print(f"\n{label}: {succeeded} {'planned' if plan.dry_run else 'succeeded'}, {len(failed)} failed, {pending} not processed, {skipped} skipped", flush=True)
     for path in failed:
         print(f"Failed input: {path}", file=sys.stderr)
     return 130 if interrupted else 1 if failed else 0

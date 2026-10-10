@@ -100,7 +100,8 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--opus-remap-surround", action="store_true",
                         help="allow 5.0(side)/5.1(side) -> standard 5.0/5.1; relabel side channels as back channels without mixing")
     parser.add_argument("--workers", type=int, default=0, help="av1an parallel workers; 0 = automatic")
-    parser.add_argument("--threads", type=positive_int, default=2, help="encoder threads per worker (1..64)")
+    parser.add_argument("--threads", type=positive_int, default=2,
+                        help="per-worker SVT --lp parallelism level (1..6 on recent versions), or libaom thread count (1..64); default: 2")
     parser.add_argument("--pix-format", choices=("yuv420p", "yuv420p10le"), default="yuv420p10le")
     parser.add_argument("--chunk-method", choices=("hybrid", "select", "segment", "bestsource", "lsmash", "ffms2", "dgdecnv"), help="otherwise let av1an select an available method")
     parser.add_argument("--concat", choices=("auto", "mkvmerge", "ffmpeg"), default="auto",

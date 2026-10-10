@@ -93,7 +93,7 @@ Do not infer Opus from an audio bitrate, automatically remap surround, invent cr
 
 ### Help and parsing
 
-Root help introduces the four operations with one example each and explains that legacy `-i` / `-o` invocations remain supported. `encode --help` emphasizes output, rate control, encoder/speed, audio selection/bitrate, VMAF, dry run, and overwrite. It points to `encode --help-all` for batch, grain, resource, muxer, and report options. Advanced options remain fully parsed and validated even when hidden from short help.
+Root help introduces the four operations with one example each and explains that legacy `-i` / `-o` invocations remain supported. `encode --help` emphasizes output, rate control, encoder/speed, workers/threads, audio selection/bitrate, VMAF, dry run, and overwrite. It points to `encode --help-all` for batch, grain, muxer, and report options. Advanced options remain fully parsed and validated even when hidden from short help.
 
 Show resolved defaults rather than contradictory entries such as “default 6” followed by argparse's “default None.” Each subcommand owns its relevant options. Use separate legacy parsing and normalization rather than rewriting arbitrary argv strings; a filename containing a command name or flag-like text must not trigger another workflow.
 
