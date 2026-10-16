@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a reproducible encoding, preservation, or analysis problem.
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and relevant error or retained diagnostics
+      description: Replace personal paths and unrelated metadata before sharing.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Helper commit, OS, Python, and media tool versions
+      description: Include git rev-parse HEAD and versions of tools used by the command.
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Container, audio configuration, and reproduction
+      description: A short synthetic reproduction is preferred over a media upload.

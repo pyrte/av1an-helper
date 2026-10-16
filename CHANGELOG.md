@@ -1,0 +1,19 @@
+# Changelog
+
+## Unreleased
+
+- Remove obsolete source copies and the stale checked-in distribution ZIP.
+- Separate quick-start documentation, detailed guides, and historical records.
+- Organize unit and integration tests with one runner and generated reports.
+- Add automated checks and reproducible tagged release downloads.
+- Preserve public commands, both launchers, media behavior, and saved workdirs.
+
+## Recent fixes before repository cleanup
+
+These were delivered as ordinary commits rather than numbered releases:
+
+- [Fix delayed-audio preflight sampling](https://github.com/pyrte/av1an-helper/commit/cb92a06503a0bf1a9d7689f0212eba59e4060e9e).
+- [Skip existing outputs and expose worker controls](https://github.com/pyrte/av1an-helper/commit/7c36e7a).
+- [Keep the final VMAF frame across container timestamp rounding](https://github.com/pyrte/av1an-helper/commit/9992a3c).
+- [Preserve source pixel aspect ratio](https://github.com/pyrte/av1an-helper/commit/1579bc3).
+- [Match selected audio tracks across directory batches](https://github.com/pyrte/av1an-helper/commit/ae36ca4).

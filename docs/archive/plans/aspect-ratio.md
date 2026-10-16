@@ -1,9 +1,11 @@
+> Historical implementation record. Usage and current behavior are documented in the [main documentation](../../../README.md). Counts and source references below describe the original implementation checkpoint.
+
 # Preserve video pixel aspect ratio
 
 Status: implemented and verified, 2026-10-09. All six implementation steps are
 complete. The four repository suites pass all 170 cases (111 unit tests and 59
 real integration tests), with no skips. Results, tool versions, and file hashes
-are recorded in `test-results.json`.
+are recorded in [the historical validation report](../validation/2026-10-09.json).
 
 Validation includes SAR `160:177` through fresh encoding, selected audio,
 resume, and recovery, with and without VMAF; exact packet hashes and decoded

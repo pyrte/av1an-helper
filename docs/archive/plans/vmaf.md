@@ -1,6 +1,8 @@
+> Historical implementation record. Usage and current behavior are documented in the [main documentation](../../../README.md). Counts and source references below describe the original implementation checkpoint.
+
 # VMAF option implementation plan
 
-Status: implemented on 2026-10-08 in the helper; the refactored implementation now lives in `av1an_helper_core/vmaf.py` with both script names as shared launchers. Continuous full-video comparison, live processing progress, final statistics, normal encodes, recovery, and analysis-only workflows are implemented. See README.md for usage and test_vmaf.py for validation.
+Status: implemented on 2026-10-08 in the helper; the refactored implementation now lives in `av1an_helper_core/vmaf.py` with both script names as shared launchers. Continuous full-video comparison, live processing progress, final statistics, normal encodes, recovery, and analysis-only workflows are implemented. See [current documentation](../../../README.md) for usage and test_vmaf.py for validation.
 
 Implementation notes: comparison supports progressive SDR 8/10-bit YUV 4:2:0 and uses the shared yuv420p10le format. Every decoded presentation timestamp is checked alongside frame counts. After those checks, corresponding decoded frame indices use a comparison-only AVTB clock (`setpts=N`), preventing both mispairing and premature EOF from harmless container timestamp rounding. Original media timestamps remain unchanged. Analysis-only accepts specific files. Batches with normal encoding use per-output report names rather than one shared custom log path. Complete reports are published with the summary last; failure diagnostics remain in retained working files.
 

@@ -1,8 +1,10 @@
+> Historical implementation record. Usage and current behavior are documented in the [main documentation](../../../README.md). Counts and source references below describe the original implementation checkpoint.
+
 # av1an helper refactoring and CLI simplification
 
 Status: implemented, 2026-10-08. Both script entry points now call `av1an_helper_core`. The four command interfaces, grouped immutable options/requests, read-only planning, explicit workflows/results, and atomic versioned workdir manifests are implemented. Existing commands and old-workdir reuse remain supported.
 
-Implementation completed in the stages below. The extraction checkpoint passed all 106 original tests with real dependencies. Final verification adds 15 unit contracts and 6 integration workflows; results are recorded in `test-results.json`. Source/test/documentation backups were saved before editing in `/private/tmp/av1an-helper-refactor-baseline`.
+Implementation completed in the stages below. The extraction checkpoint passed all 106 original tests with real dependencies. Final verification adds 15 unit contracts and 6 integration workflows; results are recorded in [the historical validation report](../validation/2026-10-09.json). Temporary local backups were used during implementation and are not part of this archive.
 
 Follow-up troubleshooting removed subtitle/attachment sampling from Matroska-to-Matroska audio preflights, retained FFmpeg preflight diagnostics, and added one unit regression plus two real integration regressions for sparse auxiliary streams and incompatible subtitle container changes. Final media still retains and verifies its auxiliary streams. The latest validation covers 130 cases.
 
@@ -14,15 +16,15 @@ The original helper had 1,713 lines, 33 user option definitions plus help, and o
 
 | Original responsibility (current owner) | Why it needed a boundary |
 |---|---|
-| [`make_parser()` and `get_config()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/cli.py:40) | Parse every operation into the same object; rate, audio, and path checks contain recovery and analysis exceptions. |
-| [`plan_jobs()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/planning.py:107) | Infers file/directory intent, discovers inputs, protects all destinations, clones argparse namespaces, and invokes per-file configuration validation. |
-| [`dependencies()` and encoder parameters](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/tools.py:17) | Executable discovery, capability probes, encoder policy, grain checks, and muxer selection share configuration switches. |
-| [`check_resume()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/retained.py:14) | Compares retained chunks against settings the user must manually reproduce. It supports completed-chunk concatenation only. |
-| [`captured()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/processes.py:16), [`run_av1an()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/processes.py:28), and [`stream_process()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/processes.py:60) | Three subprocess paths have overlapping error, timeout, and cancellation responsibilities, with different output needs. |
-| [VMAF implementation](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/vmaf.py:22) | A substantial independent feature includes CPU detection, timing validation, statistics, reports, and a separate workflow. |
-| [`encode_file()` and `main()`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/av1an_helper_core/workflows.py:128) | Execute several workflows, change the effective input during track selection, print progress, manage cleanup, and summarize batches. |
+| [`make_parser()` and `get_config()`](../../../av1an_helper_core/cli.py) | Parse every operation into the same object; rate, audio, and path checks contain recovery and analysis exceptions. |
+| [`plan_jobs()`](../../../av1an_helper_core/planning.py) | Infers file/directory intent, discovers inputs, protects all destinations, clones argparse namespaces, and invokes per-file configuration validation. |
+| [`dependencies()` and encoder parameters](../../../av1an_helper_core/tools.py) | Executable discovery, capability probes, encoder policy, grain checks, and muxer selection share configuration switches. |
+| [`check_resume()`](../../../av1an_helper_core/retained.py) | Compares retained chunks against settings the user must manually reproduce. It supports completed-chunk concatenation only. |
+| [`captured()`](../../../av1an_helper_core/processes.py), [`run_av1an()`](../../../av1an_helper_core/processes.py), and [`stream_process()`](../../../av1an_helper_core/processes.py) | Three subprocess paths have overlapping error, timeout, and cancellation responsibilities, with different output needs. |
+| [VMAF implementation](../../../av1an_helper_core/vmaf.py) | A substantial independent feature includes CPU detection, timing validation, statistics, reports, and a separate workflow. |
+| [`encode_file()` and `main()`](../../../av1an_helper_core/workflows.py) | Execute several workflows, change the effective input during track selection, print progress, manage cleanup, and summarize batches. |
 
-Planning verified 44 helper and 16 VMAF unit tests. Implementation also ran the 46 original integrations and the new CLI/manifest suite. [`test-results.json`](/Users/jacksonnovak/Documents/ChatGPT/av1an_helper/test-results.json) records the latest full validation and package hashes.
+Planning verified 44 helper and 16 VMAF unit tests. Implementation also ran the 46 original integrations and the new CLI/manifest suite. [[the historical validation report](../validation/2026-10-09.json)](../validation/2026-10-09.json) records the latest full validation and package hashes.
 
 ## CLI design
 
