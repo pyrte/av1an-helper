@@ -28,6 +28,13 @@ also need libdav1d with its grain option and AV1 `trace_headers`. See
 A requested integration run must execute real tests; missing dependencies or
 skipped cases make the unified runner fail.
 
+The integration workflow runs on macOS with Homebrew formula recipes, dependency
+recipes, and bottle checksums pinned to a recorded homebrew-core commit. The
+hosted OS and Homebrew runtime remain runner-managed; this is not a fully frozen
+OS image. Provisioning is restricted to ephemeral CI runners and does not reset
+a developer’s Homebrew checkout. Linux receives unit coverage; full media
+integration coverage is currently on macOS.
+
 Reports go to ignored `test-output/` and include the source commit, tool versions,
 counts, skips, failures, and duration. CI stores reports as artifacts. Historical
 [validation snapshots](docs/archive/README.md) are evidence of earlier runs,
@@ -69,3 +76,9 @@ Archives include both launchers, the whole runtime package, and maintained user
 docs. Build twice to confirm matching checksums; generated archives belong in
 ignored `dist/`, not source control. No initial release version or license is
 chosen by the cleanup. Repository visibility remains unchanged.
+
+The builder reads files from the tag’s Git tree, so dirty and untracked files
+cannot enter a release. Entries use stable ordering, timestamps, and permissions.
+Repeatability is checked within the same Python/compression environment.
+Development and archive links in shipped Markdown point back to that exact tag
+on GitHub; those files are not bundled with the runtime download.

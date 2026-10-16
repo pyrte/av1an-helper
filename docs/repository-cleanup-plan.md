@@ -2,7 +2,8 @@
 
 Audit baseline: `cb92a06503a0bf1a9d7689f0212eba59e4060e9e`, 2026-10-16.
 Repository: `pyrte/av1an-helper`, private, default branch `main`.
-Status: proposed; only this plan has been added.
+Status: implemented in five cleanup commits. The sections below retain the audit
+and implementation plan; validation evidence is recorded at the end.
 
 ## Objective
 
@@ -202,3 +203,18 @@ features, license choice, repository visibility, and history rewriting. For
 local disk cleanup, first preserve the local-only branch and any untracked work
 and verify a fresh clone. Investigate the large packs separately; do not delete
 pack files by hand as part of this repository cleanup.
+
+## Implementation checkpoint
+
+The cleanup preserves all 182 original test methods without changing their ASTs.
+Seven additional cases validate runner failure handling and tagged release
+construction. Local validation passed 127 units and all 62 real media integrations
+with no skips. The original launchers and runtime Python modules are unchanged
+from the audit baseline; only the stray non-Python package file was removed.
+
+CI workflows validate units on Linux/macOS and Python 3.10/3.14, with full media
+coverage on macOS. Media formula recipes and action revisions are pinned;
+the hosted OS and Homebrew runtime remain runner-managed. Tagged release tooling
+is installed without selecting or publishing an initial version. GitHub required
+rules remain subject to the repository’s account plan. Local large Git packs,
+repository visibility, and license selection remain outside this cleanup.

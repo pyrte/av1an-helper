@@ -41,7 +41,8 @@ available, contain both launchers and the complete runtime package.
 ## Encode one video
 
 ```sh
-python3 av1an_helper.py encode 'input.mkv' -o 'output.av1.mkv'   --encoder svt-av1 --speed 6 --crf 28 --audio copy
+python3 av1an_helper.py encode 'input.mkv' -o 'output.av1.mkv' \
+  --encoder svt-av1 --speed 6 --crf 28 --audio copy
 ```
 
 Choose exactly one of `--crf` (one-pass quality) or `--video-bitrate` (two-pass
@@ -52,7 +53,10 @@ Audio defaults to copying all tracks; `--audio opus` selects Opus VBR.
 ## Encode a directory
 
 ```sh
-LC_ALL=C LANG=C python3 av1an_helper.py encode '/path/to/input videos'   --output-dir '/path/to/encoded videos'   --encoder svt-av1 --speed 2 --crf 20   --workers 8 --threads 2 --audio copy --audio-tracks all
+LC_ALL=C LANG=C python3 av1an_helper.py encode '/path/to/input videos' \
+  --output-dir '/path/to/encoded videos' \
+  --encoder svt-av1 --speed 2 --crf 20 \
+  --workers 8 --threads 2 --audio copy --audio-tracks all
 ```
 
 `Episode 01.mkv` becomes `Episode 01.av1.mkv`. Existing outputs are skipped unless
