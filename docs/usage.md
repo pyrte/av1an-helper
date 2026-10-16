@@ -17,7 +17,7 @@ LC_ALL=C LANG=C python3 av1an_helper.py encode '/path/to/input videos' \
   --workers 7 --threads 2 --chunk-method bestsource
 ```
 
-`Episode 01.mkv` becomes `Episode 01.av1.mkv` in the output directory. Add `--recursive` to scan subdirectories and preserve their relative folder structure. Use `--output-format webm` or `mp4` to change the directory output container, and `--output-suffix '_svt'` to produce names such as `Episode 01_svt.mkv`. `--output-suffix ''` keeps the original filename stem. These commands also work with `av1an_helper.py`; both script names use the same implementation.
+`Episode 01.mkv` becomes `Episode 01.av1.mkv` in the output directory. Add `--recursive` to scan subdirectories and preserve their relative folder structure. Use `--output-format webm` or `mp4` to change the directory output container, and `--output-suffix '_svt'` to produce names such as `Episode 01_svt.mkv`. `--output-suffix ''` keeps the original filename stem.
 
 Encode a specific file:
 

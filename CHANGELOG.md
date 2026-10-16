@@ -6,7 +6,8 @@
 - Separate quick-start documentation, detailed guides, and historical records.
 - Organize unit and integration tests with one runner and generated reports.
 - Add automated checks and reproducible tagged release downloads.
-- Preserve public commands, both launchers, media behavior, and saved workdirs.
+- Preserve `av1an_helper.py` commands, media behavior, and saved workdirs.
+- Remove the redundant `av1an_helper2.py` launcher; use `av1an_helper.py`.
 
 ## Recent fixes before repository cleanup
 

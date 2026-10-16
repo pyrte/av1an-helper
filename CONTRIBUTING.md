@@ -6,7 +6,7 @@ external tools described in [README](README.md) for real media tests.
 ## Development workflow
 
 Use a focused branch and keep structural changes separate from media behavior
-changes. Preserve both launcher names, legacy command syntax, exit codes, saved
+changes. Preserve `av1an_helper.py` commands, legacy syntax, exit codes, saved
 workdir validation, and safe output publication. Add a regression when correcting
 observable behavior. Use synthetic media and temporary directories for tests.
 
@@ -72,7 +72,7 @@ For a local build from an existing tag:
 python3 tools/build-release.py --tag vX.Y.Z
 ```
 
-Archives include both launchers, the whole runtime package, and maintained user
+Archives include `av1an_helper.py`, the whole runtime package, and maintained user
 docs. Build twice to confirm matching checksums; generated archives belong in
 ignored `dist/`, not source control. No initial release version or license is
 chosen by the cleanup. Repository visibility remains unchanged.

@@ -35,8 +35,7 @@ git -C /path/to/av1an-helper pull --ff-only
 
 Keep the launcher alongside the **complete `av1an_helper_core/` directory**.
 Copying a launcher alone is insufficient. Tagged release downloads, when
-available, contain both launchers and the complete runtime package.
-`av1an_helper2.py` remains a compatibility launcher for the same implementation.
+available, contain the launcher and the complete runtime package.
 
 ## Encode one video
 

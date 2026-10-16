@@ -2,7 +2,7 @@
 
 [Documentation index](README.md)
 
-Both root launchers import `av1an_helper_core.cli.main`. The runtime uses Python’s
+The root launcher imports `av1an_helper_core.cli.main`. The runtime uses Python’s
 standard library and invokes external media tools with argument lists.
 
 | Module | Responsibility |

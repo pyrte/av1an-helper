@@ -5,6 +5,10 @@ Repository: `pyrte/av1an-helper`, private, default branch `main`.
 Status: implemented in five cleanup commits with a hosted-CI fixture follow-up. The sections below retain the audit
 and implementation plan; validation evidence is recorded at the end.
 
+Subsequent change: `av1an_helper2.py` was removed at the owner's request.
+`av1an_helper.py` is the sole launcher. References to two launchers below describe
+the historical cleanup checkpoint, not the current distribution.
+
 ## Objective
 
 Make the repository easy to install, navigate, test, and maintain while preserving

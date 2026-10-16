@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Check Python syntax
-        run: python3 -m compileall -q av1an_helper.py av1an_helper2.py av1an_helper_core tests tools
+        run: python3 -m compileall -q av1an_helper.py av1an_helper_core tests tools
       - name: Check documentation links
         run: python3 tools/check-docs.py
       - name: Run units

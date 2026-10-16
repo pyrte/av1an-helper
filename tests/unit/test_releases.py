@@ -21,8 +21,7 @@ class ReleaseTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.repository = self.root / "source"
         self.repository.mkdir()
-        for name in ("av1an_helper.py", "av1an_helper2.py"):
-            shutil.copy2(ROOT / name, self.repository / name)
+        shutil.copy2(ROOT / "av1an_helper.py", self.repository / "av1an_helper.py")
         shutil.copytree(ROOT / "av1an_helper_core", self.repository / "av1an_helper_core",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         (self.repository / "README.md").write_text("# Fixture\n\n[Archive](docs/archive/README.md)\n")
@@ -46,6 +45,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(first.read_bytes(), second.read_bytes())
         with zipfile.ZipFile(first) as bundle:
             paths = bundle.namelist()
+            self.assertIn("av1an-helper-v0.0.0-test/av1an_helper.py", paths)
+            self.assertNotIn("av1an-helper-v0.0.0-test/av1an_helper2.py", paths)
             self.assertIn("av1an-helper-v0.0.0-test/av1an_helper_core/audio_selection.py", paths)
             self.assertFalse(any("__pycache__" in path or "untracked.txt" in path for path in paths))
             self.assertIn("/blob/v0.0.0-test/docs/archive/README.md", bundle.read("av1an-helper-v0.0.0-test/README.md").decode())

@@ -75,24 +75,23 @@ class BatchIntegration(_HelperIntegrationCase):
         self.assertFalse(output.exists())
 
     def test_25b_directory_batch_skips_existing_outputs_and_can_be_rerun(self):
-        for script in (self.script, self.script.with_name("av1an_helper2.py")):
-            with self.subTest(script=script):
-                source = self.root / (script.stem + " skip inputs")
-                source.mkdir()
-                (source / "01 skipped.mkv").write_bytes(b"invalid source must not be probed")
-                shutil.copy2(self.silent, source / "02 remaining.mkv")
-                output = self.root / (script.stem + " skip outputs")
-                output.mkdir()
-                existing = output / "01 skipped.av1.mkv"
-                existing.write_bytes(b"preserve existing output")
-                before = (existing.read_bytes(), existing.stat().st_mtime_ns)
-                command = [sys.executable, str(script), "encode", str(source), "--output-dir", str(output),
-                           "--crf", "35", "--speed", "12", "--workers", "1", "--chunk-method", "hybrid", "--concat", "ffmpeg"]
-                result = self.run_command(command)
-                self.assertIn("1 succeeded, 0 failed, 0 not processed, 1 skipped", result.stdout)
-                self.assertEqual((existing.read_bytes(), existing.stat().st_mtime_ns), before)
-                self.assert_video_packets(output / "02 remaining.av1.mkv")
-                preserved = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}
-                result = self.run_command(command + ["--fail-fast"])
-                self.assertIn("0 succeeded, 0 failed, 0 not processed, 2 skipped", result.stdout)
-                self.assertEqual({path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}, preserved)
+        script = self.script
+        source = self.root / (script.stem + " skip inputs")
+        source.mkdir()
+        (source / "01 skipped.mkv").write_bytes(b"invalid source must not be probed")
+        shutil.copy2(self.silent, source / "02 remaining.mkv")
+        output = self.root / (script.stem + " skip outputs")
+        output.mkdir()
+        existing = output / "01 skipped.av1.mkv"
+        existing.write_bytes(b"preserve existing output")
+        before = (existing.read_bytes(), existing.stat().st_mtime_ns)
+        command = [sys.executable, str(script), "encode", str(source), "--output-dir", str(output),
+                   "--crf", "35", "--speed", "12", "--workers", "1", "--chunk-method", "hybrid", "--concat", "ffmpeg"]
+        result = self.run_command(command)
+        self.assertIn("1 succeeded, 0 failed, 0 not processed, 1 skipped", result.stdout)
+        self.assertEqual((existing.read_bytes(), existing.stat().st_mtime_ns), before)
+        self.assert_video_packets(output / "02 remaining.av1.mkv")
+        preserved = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}
+        result = self.run_command(command + ["--fail-fast"])
+        self.assertIn("0 succeeded, 0 failed, 0 not processed, 2 skipped", result.stdout)
+        self.assertEqual({path: (path.read_bytes(), path.stat().st_mtime_ns) for path in output.iterdir()}, preserved)

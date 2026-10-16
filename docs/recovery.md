@@ -46,7 +46,7 @@ python3 av1an_helper.py \
   --audio opus --audio-bitrate 240k --opus-remap-surround
 ```
 
-Deploy the launcher and package together; either script name works. The retained `selected-input.mkv` already contains only the requested audio tracks in their requested order, so leave `--audio-tracks` at its default `all`. If the original run did not create a selected input, use the original source as `-i`. Audio settings must describe the previous run so the helper can verify the resulting codec and layout. No CRF, video bitrate, speed, or worker settings are needed for recovery.
+Deploy `av1an_helper.py` and the package together. The retained `selected-input.mkv` already contains only the requested audio tracks in their requested order, so leave `--audio-tracks` at its default `all`. If the original run did not create a selected input, use the original source as `-i`. Audio settings must describe the previous run so the helper can verify the resulting codec and layout. No CRF, video bitrate, speed, or worker settings are needed for recovery.
 
 Recovery verifies the saved AV1 file, repairs auxiliary tracks from `-i` if needed, then publishes the requested output. Repairs use stream copying, preserving the already encoded AV1 and Opus data. If attachments are already intact, no repair remux is needed. Recovery uses a new temporary directory and leaves the original encoded file, source remux, logs, and chunk statistics in place. The output must be outside the retained working directory. Append `--dry-run` to check arguments and inspect the recovery plan without creating files. Existing destinations require `--overwrite`, and are replaced only after successful verification. This recovers a completed encode; it does not resume unfinished video chunks.
 

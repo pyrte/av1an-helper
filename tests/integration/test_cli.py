@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 from av1an_helper_core import cli, media, planning, retained, workflows
 from av1an_helper_core.models import EncodeError
-from tests.support.paths import SCRIPTS
+from tests.support.paths import HELPER_SCRIPT
 
 
 class CliIntegration(unittest.TestCase):
@@ -59,19 +59,18 @@ class CliIntegration(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return cli.main(args)
 
-    def test_both_launchers_work_outside_repository_with_unicode_paths(self):
+    def test_launcher_works_outside_repository_with_unicode_paths(self):
         external = self.root / "another working directory"
         external.mkdir()
-        for index, script in enumerate(SCRIPTS):
-            output = self.root / f"launcher {index}.mkv"
-            args = self.encode_args("--audio", "opus", "--audio-tracks", "1", "--bit-depth", "8")
-            args[args.index(str(self.output))] = str(output)
-            self.command([sys.executable, str(script.resolve()), *args], cwd=external)
-            info = media.probe(output, shutil.which("ffprobe"))
-            self.assertEqual(media.streams(info, "video")[0]["codec_name"], "av1")
-            self.assertEqual(media.streams(info, "video")[0]["pix_fmt"], "yuv420p")
-            self.assertEqual(media.streams(info, "audio")[0]["tags"]["title"], "Second")
-            self.assertFalse(list(self.root.glob(".launcher*.encode-*")))
+        output = self.root / "launcher.mkv"
+        args = self.encode_args("--audio", "opus", "--audio-tracks", "1", "--bit-depth", "8")
+        args[args.index(str(self.output))] = str(output)
+        self.command([sys.executable, str(HELPER_SCRIPT), *args], cwd=external)
+        info = media.probe(output, shutil.which("ffprobe"))
+        self.assertEqual(media.streams(info, "video")[0]["codec_name"], "av1")
+        self.assertEqual(media.streams(info, "video")[0]["pix_fmt"], "yuv420p")
+        self.assertEqual(media.streams(info, "audio")[0]["tags"]["title"], "Second")
+        self.assertFalse(list(self.root.glob(".launcher*.encode-*")))
 
     def test_canonical_dry_runs_create_no_media_reports_or_manifests(self):
         directory = self.root / "new directory.v2"
@@ -79,7 +78,7 @@ class CliIntegration(unittest.TestCase):
         args = self.encode_args("--audio-tracks", "none", "--film-grain", "8", "--grain-denoise", "--vmaf", "--dry-run")
         self.assertEqual(self.quiet_main(args), 0)
         self.assertEqual(before, set(self.root.rglob("*")))
-        self.command([sys.executable, str(SCRIPTS[1]), "encode", str(self.source), "--output-dir", str(directory),
+        self.command([sys.executable, str(HELPER_SCRIPT), "encode", str(self.source), "--output-dir", str(directory),
                       "--crf", "35", "--speed", "12", "--dry-run"])
         self.assertFalse(directory.exists())
 
@@ -131,9 +130,9 @@ class CliIntegration(unittest.TestCase):
         self.assertTrue(result.media_published)
         self.assertEqual(result.failure_stage, "vmaf")
         before = self.source.read_bytes(), self.output.read_bytes()
-        self.command([sys.executable, str(SCRIPTS[0]), "vmaf", str(self.source), str(self.output), "--threads", "2"])
+        self.command([sys.executable, str(HELPER_SCRIPT), "vmaf", str(self.source), str(self.output), "--threads", "2"])
         self.assertEqual(before, (self.source.read_bytes(), self.output.read_bytes()))
-        self.command([sys.executable, str(SCRIPTS[0]), "vmaf", str(self.source), str(self.output), "--threads", "2"], expected=1)
+        self.command([sys.executable, str(HELPER_SCRIPT), "vmaf", str(self.source), str(self.output), "--threads", "2"], expected=1)
         self.assertEqual(before, (self.source.read_bytes(), self.output.read_bytes()))
 
     def test_legacy_recovery_still_works_without_manifest_and_changed_source_is_protected(self):
