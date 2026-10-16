@@ -2,7 +2,7 @@
 
 Audit baseline: `cb92a06503a0bf1a9d7689f0212eba59e4060e9e`, 2026-10-16.
 Repository: `pyrte/av1an-helper`, private, default branch `main`.
-Status: implemented in five cleanup commits. The sections below retain the audit
+Status: implemented in five cleanup commits with a hosted-CI fixture follow-up. The sections below retain the audit
 and implementation plan; validation evidence is recorded at the end.
 
 ## Objective
@@ -218,3 +218,8 @@ the hosted OS and Homebrew runtime remain runner-managed. Tagged release tooling
 is installed without selecting or publishing an initial version. GitHub required
 rules remain subject to the repository’s account plan. Local large Git packs,
 repository visibility, and license selection remain outside this cleanup.
+
+Hosted CI exposed unit fixtures that implicitly relied on an installed ffprobe;
+the shared synthetic fixture now supplies executable discovery without changing
+any original test method. Provisioning explicitly replaces runner-provided local
+formula edits with the pinned recipes, only on its guarded ephemeral CI host.

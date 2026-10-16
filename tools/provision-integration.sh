@@ -18,7 +18,9 @@ if [[ ! -d "$toolchain_core/.git" ]]; then
   git -C "$toolchain_core" remote add origin https://github.com/Homebrew/homebrew-core.git
 fi
 git -C "$toolchain_core" fetch --depth 1 origin "$toolchain_revision"
-git -C "$toolchain_core" checkout --detach "$toolchain_revision"
+# Hosted images may ship uncommitted formula patches. This runner-only checkout
+# deliberately uses the pinned recipes, including their exact source checksums.
+git -C "$toolchain_core" checkout --force --detach "$toolchain_revision"
 brew install ffmpeg-full av1an svt-av1 aom mkvtoolnix
 
 export PATH="$(brew --prefix ffmpeg-full)/bin:$(brew --prefix)/bin:$PATH"

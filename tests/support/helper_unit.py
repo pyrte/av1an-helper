@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 from av1an_helper_core import encoders as helper_encoders
 from av1an_helper_core import legacy as helper_legacy
 
@@ -14,6 +15,12 @@ class HelperUnitCase(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / "source.mkv"
         self.source.touch()
+        # Probe results are synthetic in units. Do not require a real executable
+        # merely to reach those mocked probes on a clean developer/CI machine.
+        executable = patch("av1an_helper_core.workflows.shutil.which",
+                           side_effect=lambda name: "/fixture/ffprobe" if name == "ffprobe" else None)
+        executable.start()
+        self.addCleanup(executable.stop)
 
     def config(self, *options):
         arguments = ["-i", str(self.source), "-o", str(self.root / "output.mkv")]
