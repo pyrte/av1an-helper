@@ -13,6 +13,9 @@ fi
 brew_revision=19fe946b9a257cb41ebb5cef5c592ba7923d1f3b
 toolchain_revision=2eeb0165c75166d7f5e1876149290528a36f438b
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
+# Do not inspect or migrate the hosted image's unrelated preinstalled formulae.
+# Install the requested pinned tools/dependencies without a global cleanup pass.
+export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 toolchain_brew="$(brew --repository)"
 git -C "$toolchain_brew" fetch --depth 1 origin "$brew_revision"
 git -C "$toolchain_brew" checkout --force --detach "$brew_revision"
