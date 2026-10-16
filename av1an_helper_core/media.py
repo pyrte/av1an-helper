@@ -36,9 +36,10 @@ def same_language(before: str, after: str | None) -> bool:
     return LANGUAGE_ALIASES.get(before, before) == LANGUAGE_ALIASES.get(after, after)
 
 
-def probe(path: Path, ffprobe: str) -> dict[str, Any]:
-    result = captured([ffprobe, "-v", "error", "-show_streams", "-show_format",
-                       "-show_chapters", "-show_data_hash", "sha256", "-of", "json", str(path)])
+def probe(path: Path, ffprobe: str, *, count_packets: bool = False) -> dict[str, Any]:
+    result = captured([ffprobe, "-v", "error", *(["-count_packets"] if count_packets else []),
+                       "-show_streams", "-show_format", "-show_chapters", "-show_data_hash", "sha256",
+                       "-of", "json", str(path)])
     try:
         return json.loads(result)
     except json.JSONDecodeError as exc:
@@ -283,6 +284,21 @@ def verify_output(source: dict[str, Any], output: dict[str, Any], config: Config
         raise EncodeError(f"Duration changed: {original_duration:.3f}s -> {output_duration:.3f}s; possible sync error")
 
 
+def audio_sample_duration(info: dict[str, Any], audio: list[tuple[int, dict[str, Any]]]) -> float:
+    """Include a quarter second after the latest kept track's first timestamp."""
+    def start_time(metadata: dict[str, Any], default: float = 0.0) -> float:
+        try:
+            value = float(metadata.get("start_time"))
+            return value if math.isfinite(value) else default
+        except (TypeError, ValueError):
+            return default
+
+    # Without -copyts, FFmpeg subtracts the container's initial timestamp.
+    source_start = start_time(info.get("format", {}))
+    delay = max((start_time(track, source_start) - source_start for _, track in audio), default=0.0)
+    return 0.25 + max(0.0, delay)
+
+
 def audio_preflight(config: Config, info: dict[str, Any], tools: dict[str, str], work: Path) -> None:
     """Exercise the real audio encoder and output muxer before expensive video work."""
     audio = selected_audio(info, config)
@@ -308,8 +324,13 @@ def audio_preflight(config: Config, info: dict[str, Any], tools: dict[str, str],
                          "existing Matroska auxiliary streams will be copied and verified.\n")
         return
     sample = work / ("audio-check" + config.output.suffix.lower())
+    sample_seconds = audio_sample_duration(info, audio)
+    with log.open("a", encoding="utf-8") as report:
+        report.write(f"Audio sample duration: {sample_seconds:.6f}s, including selected track start offsets.\n")
+    if sample_seconds > 0.25:
+        print(f"Audio sample extended to {sample_seconds:.3f}s to include delayed selected tracks.", flush=True)
     command = [tools["ffmpeg"], "-hide_banner", "-nostdin", "-nostats", "-v", "info",
-               "-i", str(config.input), "-t", "0.25"]
+               "-i", str(config.input), "-t", f"{sample_seconds:.6f}"]
     for index, _ in audio:
         command += ["-map", f"0:a:{index}"]
     if not same_matroska:
@@ -318,7 +339,13 @@ def audio_preflight(config: Config, info: dict[str, Any], tools: dict[str, str],
     command += audio_params(config, info) + container_metadata(config, info) + ["-y", str(sample)]
     try:
         stream_process(command, work, log, lambda *args: None, timeout=60)
-        verify_audio(info, probe(sample, tools["ffprobe"]), config)
+        sampled = probe(sample, tools["ffprobe"], count_packets=True)
+        for index, track in enumerate(streams(sampled, "audio")):
+            packets = str(track.get("nb_read_packets", "0"))
+            if not packets.isdigit() or int(packets) == 0:
+                raise EncodeError(f"Audio track {index}: no audio packets in the preflight sample "
+                                  f"({sample_seconds:.6f}s); check source start times")
+        verify_audio(info, sampled, config)
         if "mkvmerge" in tools and config.concat != "ffmpeg":
             mux_check = work / "mux-check.mkv"
             try:

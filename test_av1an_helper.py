@@ -433,6 +433,38 @@ class UnitTests(unittest.TestCase):
         self.assertIn("preflight status: failed", log.read_text())
         self.assertFalse(config.output.exists())
 
+    def test_audio_sample_duration_uses_selected_starts_relative_to_container(self):
+        for source_start, track_starts, expected in [
+                ("0", ["0", "0.5"], 0.75),
+                ("5", ["5", "5.5"], 0.75),
+                ("-0.5", ["-0.5", "0"], 0.75),
+                ("5", ["4", "5"], 0.25),
+                ("N/A", [None, "N/A", "nan", "inf", "-inf"], 0.25),
+                (None, [], 0.25)]:
+            with self.subTest(source_start=source_start, track_starts=track_starts):
+                info = {"format": {"start_time": source_start}}
+                tracks = [(index, {"start_time": value}) for index, value in enumerate(track_starts)]
+                self.assertEqual(helper_media.audio_sample_duration(info, tracks), expected)
+        info = self.audio_info("stereo", 2)
+        info["streams"][1]["start_time"] = "10"
+        self.assertEqual(helper_media.audio_sample_duration(info, helper_media.selected_audio(
+            info, self.config("--crf", "30", "--audio-tracks", "none"))), 0.25)
+
+    def test_audio_preflight_rejects_header_only_tracks_even_with_known_layout(self):
+        config = self.config("--crf", "30", "--audio", "copy")
+        info = self.audio_info("stereo", 2)
+        info["streams"][1]["codec_name"] = "opus"
+        for packets in (None, "0", "N/A"):
+            with self.subTest(packets=packets):
+                sample = deepcopy(info)
+                sample["streams"][1]["nb_read_packets"] = packets
+                with patch.object(helper_media, "stream_process"), \
+                     patch.object(helper_media, "probe", return_value=sample), \
+                     self.assertRaisesRegex(helper_models.EncodeError, "no audio packets.*check source start times"):
+                    helper_media.audio_preflight(config, info, {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}, self.root)
+                self.assertIn("preflight status: failed", (self.root / "audio-preflight.log").read_text())
+                self.assertFalse(config.output.exists())
+
     def test_mkvmerge_locale_failure_is_caught_during_dependency_check(self):
         config = self.config("--crf", "30")
         def captured(command, *args, **kwargs):
@@ -1579,8 +1611,8 @@ sys.exit(99)
                     arguments.remove("--opus-remap-surround")
                 config = helper_legacy.get_config(helper_legacy.make_parser().parse_args(arguments))
                 sampled = []
-                def inspect_sample(path, ffprobe):
-                    result = real_probe(path, ffprobe)
+                def inspect_sample(path, ffprobe, **kwargs):
+                    result = real_probe(path, ffprobe, **kwargs)
                     sampled.append(result)
                     return result
                 with patch.object(helper_media, "stream_process", side_effect=debug_stream), \
@@ -1705,6 +1737,60 @@ sys.exit(99)
         self.assertIn("ass", log)
         self.assertIn("preflight status: failed", log)
         self.assertFalse(output.exists())
+
+    def test_37_audio_preflight_includes_delayed_audio_packets(self):
+        source = self.root / "delayed-dual-audio.mkv"
+        self.run_command(["ffmpeg", "-nostdin", "-v", "error", "-i", str(self.simple),
+                          "-itsoffset", "0.5", "-f", "lavfi", "-i",
+                          "anullsrc=channel_layout=stereo:sample_rate=48000:duration=1.5",
+                          "-map", "0:v", "-map", "1:a", "-map", "0:a", "-t", "2",
+                          "-c:v", "copy", "-c:a:0", "eac3", "-c:a:1", "libopus",
+                          "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English E-AC-3 2.0",
+                          "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese Opus 2.0",
+                          "-disposition:a:0", "default", "-disposition:a:1", "0", str(source)])
+        tools = {name: shutil.which(name) for name in ("ffmpeg", "ffprobe", "mkvmerge") if shutil.which(name)}
+        info = helper_media.probe(source, tools["ffprobe"])
+        source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+        self.assertGreater(float(helper_media.streams(info, "audio")[0]["start_time"]), 0.25)
+        real_probe = helper_media.probe
+        for audio in ("copy", "opus"):
+            for selection in ("all", "1,0", "1"):
+                with self.subTest(audio=audio, selection=selection):
+                    work = self.root / ("delayed-preflight-" + audio + "-" + selection)
+                    work.mkdir()
+                    config = helper_legacy.get_config(helper_legacy.make_parser().parse_args(
+                        ["-i", str(source), "-o", str(work / "output.mkv"), "--crf", "35",
+                         "--audio", audio, "--audio-tracks", selection]))
+                    sampled = []
+                    def inspect_sample(path, ffprobe, **kwargs):
+                        result = real_probe(path, ffprobe, **kwargs)
+                        sampled.append(result)
+                        return result
+                    with patch.object(helper_media, "probe", side_effect=inspect_sample), redirect_stdout(io.StringIO()):
+                        helper_media.audio_preflight(config, info, tools, work)
+                    self.assertEqual(len(sampled), 1)
+                    helper_media.verify_audio(info, sampled[0], config)
+                    for track in helper_media.streams(sampled[0], "audio"):
+                        self.assertGreater(int(track["nb_read_packets"]), 0)
+                        self.assertEqual(track["channel_layout"], "stereo")
+                    self.assertIn("preflight status: complete", (work / "audio-preflight.log").read_text())
+                    self.assertFalse(config.output.exists())
+                    self.assertFalse(list(work.glob("audio-check.*")))
+        output = self.encode("delayed-audio-encode", source=source, audio="copy",
+                             extra=("--concat", "ffmpeg", "--chunk-method", "hybrid"))
+        output_info = helper_media.probe(output, tools["ffprobe"])
+        helper_media.verify_output(info, output_info, replace(config, audio="copy", audio_tracks=None, output=output))
+        for index in range(2):
+            def packets(path):
+                result = self.run_command([tools["ffprobe"], "-v", "error", "-select_streams", f"a:{index}",
+                                           "-show_packets", "-show_data_hash", "sha256", "-show_entries",
+                                           "packet=pts_time,data_hash", "-of", "json", str(path)])
+                return json.loads(result.stdout)["packets"]
+            before, after = packets(source), packets(output)
+            self.assertEqual([p["data_hash"] for p in before], [p["data_hash"] for p in after])
+            for original, encoded in zip(before, after):
+                self.assertAlmostEqual(float(original["pts_time"]), float(encoded["pts_time"]), delta=0.002)
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), source_hash)
 
 
 if __name__ == "__main__":
