@@ -257,7 +257,7 @@ Manifest-based resume loads the original grain level and denoise setting. Legacy
 
 For an extremely grainy animation transfer, compare identical short samples with grain off, then levels `4`, `8`, and `12` with denoising off. Separately try denoising at `4` or `8`. Hold speed and CRF constant and inspect moving playback for softened ink lines, lost background texture, exaggerated grain, and changes at cuts. These are trial settings for an unseen source; synthesis reconstructs a statistical texture, and neither exact grain preservation nor a specific size reduction is promised. Check a sample in the actual player with grain application enabled before encoding a directory. Source cadence correction/deinterlacing and external grain tables are outside this option.
 
-References: [SVT parameters](https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/Parameters.md), [libaom's grain modeling path](https://aomedia.googlesource.com/aom/+/refs/heads/main/av1/encoder/encoder.c). The original design and verification record are in [GRAIN_SYNTHESIS_PLAN.md](GRAIN_SYNTHESIS_PLAN.md).
+References: [SVT parameters](https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/Parameters.md), [libaom's grain modeling path](https://aomedia.googlesource.com/aom/+/refs/heads/main/av1/encoder/encoder.c). The original design and verification record are in [film grain documentation](#film-grain-synthesis).
 
 ## Audio and output verification
 
@@ -386,6 +386,6 @@ python3 test_cli.py --integration
 python3 test_audio_selection.py --integration
 ```
 
-Without `--integration`, each script runs its units and skips real encoder cases. Synthetic media is created in temporary directories and cleaned up. Grain decode checks require FFmpeg's `libdav1d` and its `filmgrain` option. Linux affinity/cgroup behavior uses mocked fixtures on macOS. See `test-results.json` for the latest validation runs, prior full-suite baseline, executable versions, and implementation hashes. Other operating systems are not claimed as integration-tested.
+Without `--integration`, each script runs its units and skips real encoder cases. Synthetic media is created in temporary directories and cleaned up. Grain decode checks require FFmpeg's `libdav1d` and its `filmgrain` option. Linux affinity/cgroup behavior uses mocked fixtures on macOS. See [the historical validation report](docs/archive/validation/2026-10-09.json) for the latest validation runs, prior full-suite baseline, executable versions, and implementation hashes. Other operating systems are not claimed as integration-tested.
 
-The package separates CLI/legacy parsing, immutable requests/options, read-only planning, media verification, encoder policy, subprocesses, storage, retained state, grain, VMAF, and workflows. See `REFACTOR_PLAN.md` for the design and implementation stages.
+The package separates CLI/legacy parsing, immutable requests/options, read-only planning, media verification, encoder policy, subprocesses, storage, retained state, grain, VMAF, and workflows. See [the archived refactoring plan](docs/archive/plans/refactor.md) for the design and implementation stages.
