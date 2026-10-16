@@ -28,10 +28,10 @@ also need libdav1d with its grain option and AV1 `trace_headers`. See
 A requested integration run must execute real tests; missing dependencies or
 skipped cases make the unified runner fail.
 
-The integration workflow runs on macOS with Homebrew formula recipes, dependency
-recipes, and bottle checksums pinned to a recorded homebrew-core commit. The
-hosted OS and Homebrew runtime remain runner-managed; this is not a fully frozen
-OS image. Provisioning is restricted to ephemeral CI runners and does not reset
+The integration workflow runs on macOS with the Homebrew runtime, formula recipes,
+dependency recipes, and bottle checksums pinned to recorded commits. The hosted
+OS remains runner-managed; this is not a fully frozen OS image. Provisioning is
+restricted to ephemeral CI runners and does not reset
 a developer’s Homebrew checkout. Linux receives unit coverage; full media
 integration coverage is currently on macOS.
 

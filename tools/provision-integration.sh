@@ -7,11 +7,15 @@ if [[ "$(uname -s)" != Darwin || "${CI:-}" != true || -z "${RUNNER_TEMP:-}" ]]; 
   exit 1
 fi
 
-# Freeze formula sources, dependency recipes, and bottle checksums together.
-# Homebrew's own runtime and the hosted OS remain runner-managed.
+# Freeze the package-manager runtime, recipes, and bottle checksums together.
+# The hosted OS remains runner-managed.
+brew_revision=a57af195cf9d7addb48bdb1204c9151313cd0057 # Homebrew 7.0.8
 toolchain_revision=2eeb0165c75166d7f5e1876149290528a36f438b
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
-toolchain_core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
+toolchain_brew="$(brew --repository)"
+git -C "$toolchain_brew" fetch --depth 1 origin "$brew_revision"
+git -C "$toolchain_brew" checkout --force --detach "$brew_revision"
+toolchain_core="$toolchain_brew/Library/Taps/homebrew/homebrew-core"
 if [[ ! -d "$toolchain_core/.git" ]]; then
   mkdir -p "$toolchain_core"
   git -C "$toolchain_core" init
@@ -30,6 +34,7 @@ fi
 mkdir -p test-output
 brew info --json=v2 ffmpeg-full av1an svt-av1 aom mkvtoolnix > test-output/toolchain.json
 printf '%s\n' "$toolchain_revision" > test-output/homebrew-core-revision.txt
+printf '%s\n' "$brew_revision" > test-output/homebrew-revision.txt
 python3 - <<'PY'
 from tools.test import integration_environment
 versions, errors = integration_environment()
