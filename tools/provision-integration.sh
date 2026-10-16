@@ -9,7 +9,8 @@ fi
 
 # Freeze the package-manager runtime, recipes, and bottle checksums together.
 # The hosted OS remains runner-managed.
-brew_revision=a57af195cf9d7addb48bdb1204c9151313cd0057 # Homebrew 7.0.8
+# This revision supports the resource :test DSL used by the pinned core tree.
+brew_revision=19fe946b9a257cb41ebb5cef5c592ba7923d1f3b
 toolchain_revision=2eeb0165c75166d7f5e1876149290528a36f438b
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
 toolchain_brew="$(brew --repository)"
