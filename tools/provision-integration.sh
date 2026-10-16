@@ -33,7 +33,9 @@ brew install ffmpeg-full av1an svt-av1 aom mkvtoolnix
 
 export PATH="$(brew --prefix ffmpeg-full)/bin:$(brew --prefix)/bin:$PATH"
 if [[ -n "${GITHUB_PATH:-}" ]]; then
-  printf '%s\n' "$(brew --prefix ffmpeg-full)/bin" "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+  # The runner gives later entries priority. Its existing PATH already contains
+  # Homebrew's bin directory; add only the full FFmpeg override for later steps.
+  printf '%s\n' "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
 fi
 mkdir -p test-output
 brew info --json=v2 ffmpeg-full av1an svt-av1 aom mkvtoolnix > test-output/toolchain.json

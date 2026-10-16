@@ -37,7 +37,8 @@ def integration_environment() -> tuple[dict[str, str], list[str]]:
         _, output = command_output([executable, option])
         versions[name] = output[:1000]
     if shutil.which("ffmpeg"):
-        for arguments, capability in [(["-filters"], "libvmaf"), (["-bsfs"], "trace_headers"),
+        for arguments, capability in [(["-encoders"], "libaom-av1"), (["-encoders"], "libopus"),
+                                      (["-filters"], "libvmaf"), (["-bsfs"], "trace_headers"),
                                       (["-h", "decoder=libdav1d"], "filmgrain")]:
             code, output = command_output(["ffmpeg", "-hide_banner", *arguments])
             if code or capability not in output:
@@ -100,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         "commit": commit if not commit_code else None, "working_tree_dirty": bool(changes),
         "command": [sys.executable, str(Path(__file__).resolve()), *(sys.argv[1:] if argv is None else argv)],
         "python": sys.version, "platform": platform.platform(), "tool_versions": versions,
+        "tool_paths": {name: shutil.which(name) for name in MEDIA_TOOLS} if mode != "unit" else {},
         "selected": len(ids), "tests_run": result.testsRun if result else 0,
         "skipped": skipped, "environment_errors": environment_errors, "elapsed_seconds": round(elapsed, 3),
         "failures": [] if result is None else [{"test": case.id(), "traceback": detail} for case, detail in result.failures],
