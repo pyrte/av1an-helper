@@ -177,7 +177,8 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
             print(f"Resume: reuse {completed} completed video chunks from {config.resume_workdir}", flush=True)
         tools = dependencies(config, info)
         if config.vmaf:
-            comparison_video(reference_info)
+            if config.dry_run:
+                comparison_video(reference_info)
             validate_vmaf_paths(config, [config.input, reference, config.output])
             vmaf_threads, vmaf_reason = resolve_vmaf_threads(config)
             print_vmaf_plan(config, reference, tools["ffmpeg"], vmaf_threads, vmaf_reason)
@@ -198,10 +199,6 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
         if config.operation == "encode":
             begin_state(work, config, info, tools)
             set_stage(work, "preflight")
-        stage = "preflight"
-        if config.vmaf:
-            print("Checking libvmaf and the default SDR model before encoding...", flush=True)
-            vmaf_preflight(config, reference_info, tools, work, vmaf_threads)
         stage = "assembly"
         if config.operation == "recover":
             staged = assemble_recovery(job, work)
@@ -225,6 +222,9 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
         set_stage(work, "published")
         if config.vmaf:
             stage = "vmaf"
+            # Optional analysis must not prevent a verified video from being saved.
+            print("Checking libvmaf and the default SDR model for the saved video...", flush=True)
+            vmaf_preflight(config, reference_info, tools, work, vmaf_threads)
             run_vmaf(prepared, reference, reference_info, tools, work, vmaf_threads, vmaf_reason)
         stage = "completion"
         set_stage(work, "complete")

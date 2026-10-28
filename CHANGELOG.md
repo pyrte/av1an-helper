@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Save verified video before VMAF compatibility/filter/model checks, preserving
+  completed encodes even when optional analysis cannot start.
 - Remove obsolete source copies and the stale checked-in distribution ZIP.
 - Separate quick-start documentation, detailed guides, and historical records.
 - Organize unit and integration tests with one runner and generated reports.

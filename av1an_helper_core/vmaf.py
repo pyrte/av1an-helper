@@ -154,7 +154,7 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
         with log.open("a", encoding="utf-8") as report:
             report.write(f"VMAF preflight status: {status}; incomplete analysis.\n{exc}\n")
         if isinstance(exc, (EncodeError, OSError)):
-            raise EncodeError(f"VMAF filter/model preflight failed before encoding: {exc}") from exc
+            raise EncodeError(f"VMAF filter/model preflight failed before analysis: {exc}") from exc
         raise
     with log.open("a", encoding="utf-8") as report:
         report.write("VMAF preflight status: complete\n")

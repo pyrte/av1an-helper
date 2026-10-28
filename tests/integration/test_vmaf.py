@@ -182,19 +182,21 @@ class VmafIntegration(unittest.TestCase):
         self.run_helper("--dry-run", only=False)
         self.assertEqual(set(self.root.iterdir()), before)
 
-    def test_missing_filter_or_model_caught_before_video_encode(self):
-        self.output.write_bytes(b"Previously completed output")
+    def test_missing_filter_or_model_keeps_published_video(self):
         real_capture = helper_processes.captured
         def capture(command, *args, **kwargs):
             return "Unknown filter" if "filter=libvmaf" in command else real_capture(command, *args, **kwargs)
-        with patch.object(helper_vmaf, "captured", side_effect=capture), patch.object(helper_workflows, "run_av1an") as encoder:
-            self.run_helper("--overwrite", only=False, expected=1)
-            encoder.assert_not_called()
-        with patch.object(helper_vmaf, "stream_process", side_effect=helper_models.EncodeError("model not found")), \
-             patch.object(helper_workflows, "run_av1an") as encoder:
-            self.run_helper("--overwrite", only=False, expected=1)
-            encoder.assert_not_called()
-        self.assertEqual(self.output.read_bytes(), b"Previously completed output")
+        for failure in (patch.object(helper_vmaf, "captured", side_effect=capture),
+                        patch.object(helper_vmaf, "stream_process", side_effect=helper_models.EncodeError("model not found"))):
+            with self.subTest(failure=failure.attribute), failure:
+                self.output.write_bytes(b"Previously completed output")
+                _, stderr = self.run_helper("--overwrite", only=False, expected=1)
+                self.assertIn("Encoding succeeded; VMAF failed", stderr)
+                self.assertEqual(helper_media.probe(self.output, shutil.which("ffprobe"))["streams"][0]["codec_name"], "av1")
+                self.assertFalse(self.output.with_name(self.output.stem + ".vmaf.summary.json").exists())
+        logs = [path / "vmaf-preflight.log" for path in self.root.glob(".*.encode-*")]
+        self.assertEqual(len(logs), 2)
+        self.assertTrue(all("preflight status: failed" in log.read_text() for log in logs))
 
     def test_normal_encode_selection_reference_recovery_and_resume(self):
         self.run_helper("--keep-temp", "--audio-tracks", "none", only=False)
