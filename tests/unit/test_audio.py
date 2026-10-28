@@ -31,6 +31,7 @@ class AudioTests(_HelperUnitCase):
              patch.object(helper_workflows, "grain_preflight"), patch.object(helper_workflows, "audio_preflight"), \
              patch.object(helper_workflows, "prepare_selection", return_value=(prepared, selected)), \
              patch.object(helper_workflows, "run_av1an"), patch.object(helper_media, "probe", return_value=encoded), \
+             patch.object(helper_workflows, "finalize_interleaving", side_effect=lambda path, tools: path), \
              patch.object(helper_media, "captured") as remux, patch.object(helper_workflows, "publish") as publish, \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
             result = helper_workflows.execute_job(config)

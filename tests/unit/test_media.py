@@ -13,6 +13,47 @@ from tests.support.helper_unit import HelperUnitCase as _HelperUnitCase
 
 
 class MediaTests(_HelperUnitCase):
+    def test_packet_interleave_scan_ignores_subtitles_and_uses_dts(self):
+        info = {"streams": [{"index": 0, "codec_type": "video"}, {"index": 1, "codec_type": "audio"},
+                            {"index": 2, "codec_type": "subtitle"}]}
+        def run(lines):
+            def stream(command, work, log, callback, timeout):
+                self.assertIn("packet=stream_index,dts_time", command)
+                for line in lines:
+                    callback(line, None, 0)
+            with patch.object(helper_media, "stream_process", side_effect=stream):
+                return helper_media.packet_interleave_backstep(self.root / "encoded.mkv", info, "ffprobe", self.root / "log")
+        self.assertEqual(run(["1,-0.007,Skip Samples", "0,0", "2,500", "1,0.2", "0,0.1"]), 0.1)
+        self.assertAlmostEqual(run(["0,0", "1,0", "1,90", "0,0.04"]), 89.96)
+        with self.assertRaisesRegex(helper_models.EncodeError, "missing usable DTS"):
+            run(["0,0", "1,N/A"])
+
+    def test_packet_interleave_repair_and_fail_closed(self):
+        info = self.audio_info()
+        staged = self.root / "encoded.mkv"
+        tools = {"ffprobe": "ffprobe", "mkvmerge": "mkvmerge"}
+        with patch.object(helper_media, "probe", return_value=info), \
+             patch.object(helper_media, "packet_interleave_backstep", return_value=0.2), \
+             patch.object(helper_media, "captured") as remux, redirect_stdout(io.StringIO()):
+            self.assertEqual(helper_media.finalize_interleaving(staged, tools), staged)
+            remux.assert_not_called()
+        with patch.object(helper_media, "probe", return_value=info), \
+             patch.object(helper_media, "packet_interleave_backstep", side_effect=[90.0, 0.2]), \
+             patch.object(helper_media, "captured") as remux, redirect_stdout(io.StringIO()):
+            fixed = helper_media.finalize_interleaving(staged, tools)
+        self.assertEqual(fixed.name, "interleaved.mkv")
+        self.assertEqual(remux.call_args.args[0], ["mkvmerge", "--quiet", "-o", str(fixed), str(staged)])
+        with patch.object(helper_media, "probe", return_value=info), \
+             patch.object(helper_media, "packet_interleave_backstep", return_value=90), \
+             patch.object(helper_media.shutil, "which", return_value=None), redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(helper_models.EncodeError, "Install mkvmerge"):
+            helper_media.finalize_interleaving(staged, {"ffprobe": "ffprobe"})
+        with patch.object(helper_media, "probe", return_value=info), \
+             patch.object(helper_media, "packet_interleave_backstep", side_effect=[90, 30]), \
+             patch.object(helper_media, "captured"), redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(helper_models.EncodeError, "still has"):
+            helper_media.finalize_interleaving(staged, tools)
+
     def test_aspect_ratio_parsing_is_exact_and_reduced(self):
         for value in ("160:177", "320:354", "160/177", " 320/354 "):
             with self.subTest(value=value):

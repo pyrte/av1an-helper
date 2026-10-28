@@ -11,7 +11,8 @@ within each video.
 - Python **3.10+**; no third-party Python packages are required at runtime.
 - **av1an**, **FFmpeg**, and **ffprobe** on `PATH`.
 - **SvtAv1EncApp** for SVT-AV1 or **aomenc** for libaom.
-- Optional **mkvmerge** for preferred Matroska concatenation.
+- Optional **mkvmerge** (MKVToolNix) for preferred Matroska concatenation;
+  required to repair severely misinterleaved Matroska output if detected.
 - FFmpeg with **libvmaf** for VMAF analysis.
 
 Capabilities are checked when the selected operation needs them. Analysis and
@@ -95,3 +96,15 @@ Failed workdirs retain diagnostics. Successful outputs are published only after
 verification. See [output verification](docs/audio.md#audio-and-output-verification)
 for the checks and their limits, and the [documentation index](docs/README.md)
 for historical implementation records.
+
+For Matroska output with audio, encode, resume, and recovery scan audio/video
+packet timestamps after metadata repairs. If the file order jumps backwards by
+more than 10 seconds, the helper losslessly remuxes with `mkvmerge` and checks
+again before publishing. This prevents a muxing problem that can delay playback
+while preserving the encoded streams. The scan adds a full-file read; repair
+needs extra disk space. If repair is needed but `mkvmerge` is unavailable, the
+output is not published and the working files are retained. See
+[recovery](docs/recovery.md) to reuse an assembled encode. Existing files are
+not changed by this check. The timestamp threshold detects severe ordering
+problems; it does not guarantee playback compatibility or catch every possible
+timing issue.

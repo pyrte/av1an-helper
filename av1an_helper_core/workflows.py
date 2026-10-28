@@ -12,7 +12,7 @@ from .audio_selection import (AudioSelectionContext, AudioTrackIdentity,
 from .encoders import build_command
 from .grain import grain_preflight, verify_grain
 from .media import (aspect_ratio_text, audio_preflight, check_input, display_aspect_ratio,
-                    finalize_metadata, output_audio_layout, parse_aspect_ratio,
+                    finalize_interleaving, finalize_metadata, output_audio_layout, parse_aspect_ratio,
                     prepare_selection, probe, selected_audio, selection_command, streams, verify_output)
 from .models import Config, EncodeError, EncodeJob, JobPlan, JobResult, replace_config as replace
 from .processes import run_av1an
@@ -71,6 +71,8 @@ def print_audio_plan(config: Config, info: dict[str, Any]) -> None:
 
 def preview_encode(job: EncodeJob, tools: dict[str, str]) -> None:
     config, info = job.prepared, job.prepared_info
+    if config.output.suffix.lower() == ".mkv":
+        print("Dry run: check audio/video packet interleaving after finalization; repair severe disorder with mkvmerge if needed.")
     video = streams(job.reference_info, "video")[0]
     sar = parse_aspect_ratio(video.get("sample_aspect_ratio"), "source SAR")
     if sar is not None:
@@ -211,6 +213,7 @@ def execute_job(config: Config, grain_cache: set[tuple[Any, ...]] | None = None,
         stage = "finalization"
         reference_video = streams(job.reference_info, "video")[0]
         staged = finalize_metadata(staged, prepared, prepared_info, tools, reference_video=reference_video)
+        staged = finalize_interleaving(staged, tools)
         stage = "verification"
         verify_output(prepared_info, probe(staged, tools["ffprobe"]), prepared, reference_video=reference_video)
         verify_grain(staged, prepared, tools, work)

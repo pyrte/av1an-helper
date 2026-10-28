@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
 from typing import Any
 from .models import Config, EncodeError
 from .processes import captured, stream_process
@@ -415,3 +416,67 @@ def finalize_metadata(staged: Path, config: Config, info: dict[str, Any], tools:
         command += ["-map", "0", "-map_metadata", "0", "-map_chapters", "0"]
     captured(command + ["-c", "copy", *aspect, *metadata, *selection_dispositions(config, info), "-y", str(named)], timeout=3600)
     return named
+
+
+def packet_interleave_backstep(path: Path, info: dict[str, Any], ffprobe: str, log: Path) -> float:
+    """Measure file-order DTS regressions across continuous audio/video streams.
+
+    Sparse subtitles are deliberately excluded. DTS, rather than PTS, allows
+    normal video frame reordering without treating it as a muxing fault.
+    """
+    indices = {s["index"] for s in info.get("streams", [])
+               if s.get("codec_type") in ("video", "audio") and "index" in s}
+    highest = None
+    largest = 0.0
+    seen = set()
+
+    def consume(line: str, _report: Any, _elapsed: float) -> None:
+        nonlocal highest, largest
+        fields = line.split(",")
+        try:
+            index, stamp = int(fields[0]), float(fields[1])
+        except (ValueError, IndexError):
+            return
+        if index not in indices or not math.isfinite(stamp):
+            return
+        seen.add(index)
+        if highest is not None:
+            largest = max(largest, highest - stamp)
+        highest = stamp if highest is None else max(highest, stamp)
+
+    command = [ffprobe, "-v", "error", "-show_packets", "-show_entries", "packet=stream_index,dts_time",
+               "-of", "csv=p=0", str(path.resolve())]
+    stream_process(command, path.parent, log, consume, timeout=3600)
+    if seen != indices:
+        raise EncodeError(f"Cannot check packet interleaving: missing usable DTS for stream(s) {sorted(indices - seen)}")
+    return largest
+
+
+def finalize_interleaving(staged: Path, tools: dict[str, str]) -> Path:
+    """Repair severe Matroska audio/video packet disorder before publication."""
+    if staged.suffix.lower() != ".mkv":
+        return staged
+    info = probe(staged, tools["ffprobe"])
+    if not streams(info, "audio"):
+        return staged
+    log = staged.parent / "finalization.log"
+    print("Checking Matroska audio/video packet interleaving...", flush=True)
+    gap = packet_interleave_backstep(staged, info, tools["ffprobe"], log)
+    with log.open("a", encoding="utf-8") as report:
+        report.write(f"Largest audio/video DTS backstep: {gap:.3f}s\n")
+    if gap <= 10:
+        return staged
+    mkvmerge = tools.get("mkvmerge") or shutil.which("mkvmerge")
+    if not mkvmerge:
+        raise EncodeError(f"Matroska packet interleaving has a {gap:.1f}s backwards timestamp jump. "
+                          "Install mkvmerge (MKVToolNix) and recover the retained encode; no output was published.")
+    repaired = staged.with_name("interleaved.mkv")
+    print(f"Repairing packet interleaving ({gap:.1f}s backstep) with a lossless mkvmerge remux...", flush=True)
+    captured([mkvmerge, "--quiet", "-o", str(repaired), str(staged)], timeout=3600)
+    fixed_info = probe(repaired, tools["ffprobe"])
+    fixed_gap = packet_interleave_backstep(repaired, fixed_info, tools["ffprobe"], log)
+    with log.open("a", encoding="utf-8") as report:
+        report.write(f"Largest audio/video DTS backstep after remux: {fixed_gap:.3f}s\n")
+    if fixed_gap > 10:
+        raise EncodeError(f"Matroska packet interleaving still has a {fixed_gap:.1f}s backwards timestamp jump after remux")
+    return repaired
