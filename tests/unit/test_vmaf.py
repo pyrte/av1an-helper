@@ -1,5 +1,5 @@
 """Vmaf unit contracts."""
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from av1an_helper_core.models import replace_config as replace
 import io
 import json
@@ -49,6 +49,58 @@ class VmafUnits(unittest.TestCase):
         with patch.object(shutil, "which", side_effect=lambda name: "/bin/" + name) as lookup:
             helper_tools.dependencies(config, {})
         self.assertEqual([call.args[0] for call in lookup.call_args_list], ["ffmpeg", "ffprobe"])
+
+    def test_attached_vmaf_failures_keep_verified_media_for_encode_and_reuse(self):
+        config = helper_legacy.plan_jobs(helper_legacy.make_parser().parse_args([
+            "-i", str(self.source), "-o", str(self.output), "--crf", "28", "--vmaf", "--overwrite"]))[0]
+        tools = {"ffmpeg": "/fixture/ffmpeg", "ffprobe": "/fixture/ffprobe"}
+        retained = self.root / "retained"
+        retained.mkdir()
+        for operation in ("encode", "resume", "recover"):
+            for phase in ("vmaf_preflight", "run_vmaf"):
+                for error, status in ((helper_models.EncodeError("VMAF unavailable"), 1),
+                                      (OSError("VMAF I/O failure"), 1), (KeyboardInterrupt(), 130)):
+                    with self.subTest(operation=operation, phase=phase, status=status, error=type(error).__name__):
+                        self.output.write_bytes(b"previous output")
+                        info = self.video(codec_name="av1", **({"color_transfer": "smpte2084"}
+                                                              if phase == "vmaf_preflight" else {}))
+                        info["format"] = {"duration": "2"}
+                        job_config = replace(config, operation=operation,
+                                             retained_workdir=retained if operation != "encode" else None)
+
+                        def assemble(job, tools, work, *args):
+                            staged = work / "encoded.mkv"
+                            staged.write_bytes(b"verified video")
+                            return (job, staged) if operation == "encode" else staged
+
+                        def fail_analysis(*args):
+                            self.assertEqual(self.output.read_bytes(), b"verified video")
+                            raise error
+
+                        with ExitStack() as stack:
+                            for name, value in (("probe", info), ("dependencies", tools), ("check_resume", 1),
+                                                ("resolve_vmaf_threads", (1, "test")), ("verify_grain", None)):
+                                stack.enter_context(patch.object(helper_workflows, name, return_value=value))
+                            stack.enter_context(patch.object(shutil, "which", return_value=tools["ffprobe"]))
+                            for name in ("finalize_metadata", "finalize_interleaving"):
+                                stack.enter_context(patch.object(helper_workflows, name, side_effect=lambda path, *a, **kw: path))
+                            stack.enter_context(patch.object(helper_workflows, "assemble_fresh", side_effect=assemble))
+                            stack.enter_context(patch.object(helper_workflows, "assemble_resume", side_effect=assemble))
+                            stack.enter_context(patch.object(helper_workflows, "assemble_recovery",
+                                                            side_effect=lambda job, work: assemble(job, tools, work)))
+                            for name in ("vmaf_preflight", "run_vmaf"):
+                                stack.enter_context(patch.object(helper_workflows, name,
+                                                                side_effect=fail_analysis if name == phase else None))
+                            stack.enter_context(redirect_stdout(io.StringIO()))
+                            stderr = stack.enter_context(redirect_stderr(io.StringIO()))
+                            result = helper_workflows.execute_job(job_config)
+                        self.assertEqual(result.exit_code, status, stderr.getvalue())
+                        self.assertEqual(result.failure_stage, "vmaf", stderr.getvalue())
+                        self.assertTrue(result.media_published)
+                        self.assertEqual(self.output.read_bytes(), b"verified video")
+                        self.assertEqual(self.source.read_bytes(), b"")
+                        self.assertTrue(result.workdir.is_dir())
+                        self.assertIn("Completed output preserved", stderr.getvalue())
 
     def test_mode_requirements(self):
         self.output.unlink()

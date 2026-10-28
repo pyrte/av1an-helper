@@ -5,7 +5,7 @@
 Run the commands below from the repository root, or use the launcher’s full path.
 
 ## Full-video VMAF
-Append `--vmaf` to a normal encode, recovery, or resume command. The helper checks libvmaf and loads the standard `vmaf_v0.6.1` SDR model with a short synthetic comparison before encoding. It publishes the verified video before analyzing it. If analysis fails or is interrupted, the completed encode remains available and the helper exits with status 1 or 130. Analyze it later with:
+Append `--vmaf` to a normal encode, recovery, or resume command. The helper publishes the verified video before checking VMAF input compatibility, libvmaf support, and the standard `vmaf_v0.6.1` SDR model with a short synthetic comparison. If these checks or the subsequent analysis fail or are interrupted, the completed encode remains available, diagnostics are retained, and the helper exits with status 1 or 130. Invalid settings and unsafe or conflicting report paths are still rejected before encoding. Analyze the saved video later with:
 
 ```sh
 python3 av1an_helper.py vmaf 'original.mkv' 'existing.av1.mkv' --threads auto
