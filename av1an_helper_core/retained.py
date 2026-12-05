@@ -36,7 +36,7 @@ def check_resume(config: Config, info: dict[str, Any], ffprobe: str) -> int:
                 or chunk.get("video_params") != video_params(config)):
             raise EncodeError("Resume video settings differ from the saved chunks; use the original "
                               "--encoder, --speed, --mode, --crf/--video-bitrate, --threads, "
-                              "--film-grain, and --film-grain-denoise")
+                              "--film-grain, --film-grain-denoise, and --disable-temporal-filtering")
         saved_temp = chunk.get("temp")
         if not isinstance(saved_temp, str) or Path(saved_temp).resolve() != cache:
             raise EncodeError("Saved chunks refer to a different cache path; keep the working directory at its original location")
@@ -97,7 +97,8 @@ def serialize_config(config: Config) -> dict:
         "input": str(config.input), "output": str(config.output),
         "video": {"encoder": video.encoder, "speed": video.speed, "rate": saved_rate,
                   "pix_format": video.pix_format, "film_grain": video.film_grain,
-                  "film_grain_denoise": video.film_grain_denoise},
+                  "film_grain_denoise": video.film_grain_denoise,
+                  "disable_temporal_filtering": video.disable_temporal_filtering},
         "audio": {"mode": audio.mode, "bitrate_bps": audio.bitrate_bps,
                   "tracks": list(audio.tracks) if audio.tracks is not None else None,
                   "remap_surround": audio.remap_surround},
@@ -131,7 +132,8 @@ def deserialize_config(data: dict) -> Config:
             raise EncodeError("Invalid manifest rate control")
         video_options = VideoOptions(video["encoder"], number(video["speed"], "speed"), rate,
                                      video["pix_format"], number(video["film_grain"], "grain"),
-                                     number(video["film_grain_denoise"], "denoise"))
+                                     number(video["film_grain_denoise"], "denoise"),
+                                     video.get("disable_temporal_filtering", False))
         validate_video(video_options)
         tracks = audio["tracks"]
         if tracks is not None:

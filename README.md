@@ -50,6 +50,10 @@ video target in kbps). For example, replace `--crf 28` with
 `--video-bitrate 3000`. Quality and speed values are encoder-specific.
 Audio defaults to copying all tracks; `--audio opus` selects Opus VBR.
 
+For SVT-AV1, add `--disable-temporal-filtering` to disable temporal filtering of
+alternate-reference and key frames. See the [filtering guide](docs/usage.md#disabling-svt-av1-temporal-filtering)
+for details and a comparison example.
+
 ## Encode a directory
 
 ```sh

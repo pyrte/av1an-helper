@@ -37,6 +37,7 @@ class VideoOptions:
     pix_format: str = "yuv420p10le"
     film_grain: int = 0
     film_grain_denoise: int = 0
+    disable_temporal_filtering: bool = False
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,10 @@ class Config:
         return self.video_options.film_grain_denoise
 
     @property
+    def disable_temporal_filtering(self) -> bool:
+        return self.video_options.disable_temporal_filtering
+
+    @property
     def audio(self) -> str:
         return self.audio_options.mode
 
@@ -276,7 +281,7 @@ class Config:
 def replace_config(config: Config, **updates: Any) -> Config:
     """Derive a job without mutating its grouped options or original reference."""
     grouped: dict[str, dict[str, Any]] = {}
-    projections = {'encoder': ('video_options', 'encoder'), 'speed': ('video_options', 'speed'), 'pix_format': ('video_options', 'pix_format'), 'film_grain': ('video_options', 'film_grain'), 'film_grain_denoise': ('video_options', 'film_grain_denoise'), 'audio': ('audio_options', 'mode'), 'audio_bitrate': ('audio_options', 'bitrate_bps'), 'audio_tracks': ('audio_options', 'tracks'), 'opus_remap_surround': ('audio_options', 'remap_surround'), 'workers': ('execution', 'workers'), 'threads': ('execution', 'threads'), 'chunk_method': ('execution', 'chunk_method'), 'concat': ('execution', 'concat'), 'dry_run': ('publication', 'dry_run'), 'overwrite': ('publication', 'overwrite'), 'keep_temp': ('publication', 'keep_temp')}
+    projections = {'disable_temporal_filtering': ('video_options', 'disable_temporal_filtering'), 'encoder': ('video_options', 'encoder'), 'speed': ('video_options', 'speed'), 'pix_format': ('video_options', 'pix_format'), 'film_grain': ('video_options', 'film_grain'), 'film_grain_denoise': ('video_options', 'film_grain_denoise'), 'audio': ('audio_options', 'mode'), 'audio_bitrate': ('audio_options', 'bitrate_bps'), 'audio_tracks': ('audio_options', 'tracks'), 'opus_remap_surround': ('audio_options', 'remap_surround'), 'workers': ('execution', 'workers'), 'threads': ('execution', 'threads'), 'chunk_method': ('execution', 'chunk_method'), 'concat': ('execution', 'concat'), 'dry_run': ('publication', 'dry_run'), 'overwrite': ('publication', 'overwrite'), 'keep_temp': ('publication', 'keep_temp')}
     direct = {}
     for name, value in updates.items():
         if name in projections:

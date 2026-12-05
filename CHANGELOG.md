@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `--disable-temporal-filtering` for SVT-AV1 in both CLI syntaxes, with
+  encoder capability checks and saved resume settings.
 - Save verified video before VMAF compatibility/filter/model checks, preserving
   completed encodes even when optional analysis cannot start.
 - Remove obsolete source copies and the stale checked-in distribution ZIP.

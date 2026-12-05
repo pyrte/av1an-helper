@@ -12,6 +12,34 @@ from tests.support.helper_unit import HelperUnitCase as _HelperUnitCase
 
 
 class EncodersTests(_HelperUnitCase):
+    def test_temporal_filtering_is_opt_in_and_reaches_av1an_in_both_modes(self):
+        for rate in (("--crf", "20"), ("--mode", "vbr", "--video-bitrate", "2000")):
+            with self.subTest(rate=rate):
+                original = self.config(*rate)
+                self.assertNotIn("--enable-tf", helper_encoders.video_params(original))
+                config = self.config(*rate, "--disable-temporal-filtering")
+                command = helper_encoders.build_command(config, self.audio_info(), {"av1an": "av1an"}, self.root)
+                params = next(value for value in command if value.startswith("--video-params="))
+                self.assertIn("--enable-tf 0 --enable-kf-tf 0", params)
+                self.assertEqual(replace(original, disable_temporal_filtering=True), config)
+        with self.assertRaisesRegex(helper_models.EncodeError, "requires --encoder svt-av1"):
+            self.config("--crf", "20", "--encoder", "libaom", "--disable-temporal-filtering")
+
+    def test_temporal_filtering_checks_installed_encoder_controls(self):
+        config = self.config("--crf", "20", "--concat", "ffmpeg", "--disable-temporal-filtering")
+        base = "--preset [0-13] --lp --crf"
+        for controls, supported in (("", False), (" --enable-tf", False),
+                                    (" --enable-tf-other --enable-kf-tf-other", False),
+                                    (" --enable-tf --enable-kf-tf", True)):
+            with self.subTest(controls=controls), \
+                 patch.object(shutil, "which", side_effect=lambda name: "/tools/" + name), \
+                 patch.object(helper_tools, "captured", return_value=base + controls):
+                if supported:
+                    self.assertIn("SvtAv1EncApp", helper_tools.dependencies(config, self.audio_info()))
+                else:
+                    with self.assertRaisesRegex(helper_models.EncodeError, "lacks temporal filtering controls"):
+                        helper_tools.dependencies(config, self.audio_info())
+
     def test_rate_control_requires_correct_arguments(self):
         for arguments in [(), ("--mode", "vbr"), ("--crf", "30", "--video-bitrate", "2000"),
                           ("--mode", "vbr", "--video-bitrate", "2000", "--crf", "30")]:

@@ -14,6 +14,36 @@ from av1an_helper_core.models import EncodeError, RecoverRequest, ResumeRequest,
 
 
 class CliUnits(unittest.TestCase):
+    def test_temporal_filtering_canonical_and_legacy_equivalence(self):
+        options = ["--crf", "20", "--disable-temporal-filtering"]
+        new = self.job(*options)
+        old = planning.plan_request(cli.parse_request([
+            "-i", str(self.source), "-o", str(self.output), *options])).jobs[0]
+        self.assertEqual(new, old)
+        self.assertTrue(new.disable_temporal_filtering)
+        self.assertFalse(self.job("--crf", "20").disable_temporal_filtering)
+        with self.assertRaisesRegex(EncodeError, "requires --encoder svt-av1"):
+            self.job(*options, "--encoder", "libaom")
+        for mode in (["--vmaf-only"], ["--recover-workdir", str(self.root)]):
+            with self.subTest(mode=mode), self.assertRaisesRegex(EncodeError, "requires encoding or resume"):
+                cli.parse_request(["-i", str(self.source), "-o", str(self.output),
+                                   "--disable-temporal-filtering", *mode])
+
+    def test_temporal_filtering_survives_saved_resume(self):
+        original, work, _ = self.prepared_state("--disable-temporal-filtering")
+        resolved = self.resolve(ResumeRequest(work))
+        job = planning.plan_request(resolved).jobs[0]
+        self.assertTrue(job.disable_temporal_filtering)
+        self.assertEqual(encoders.video_params(job), encoders.video_params(original))
+        state = retained.serialize_config(original)
+        for invalid in (0, 1, "false", None):
+            state["video"]["disable_temporal_filtering"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(EncodeError, "expected boolean"):
+                retained.deserialize_config(state)
+        old_state = retained.serialize_config(self.job("--crf", "20"))
+        del old_state["video"]["disable_temporal_filtering"]
+        self.assertFalse(retained.deserialize_config(old_state).disable_temporal_filtering)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -150,6 +180,7 @@ class CliUnits(unittest.TestCase):
             self.assertIn("--video-bitrate", text)
             self.assertEqual("--chunk-method" in text, full)
             self.assertEqual("--grain-denoise" in text, full)
+            self.assertEqual("--disable-temporal-filtering" in text, full)
             self.assertNotIn("default: None", text)
 
     def test_manifest_exact_round_trip_and_saved_selection(self):

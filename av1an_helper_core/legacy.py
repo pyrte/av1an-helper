@@ -91,6 +91,8 @@ def make_parser() -> argparse.ArgumentParser:
                         help="native source grain estimation/synthesis level; 0 = off; levels are encoder-specific")
     parser.add_argument("--film-grain-denoise", type=int, choices=(0, 1), default=0,
                         help="apply the dedicated grain denoiser to encoded source frames; 1 requires positive --film-grain")
+    parser.add_argument("--disable-temporal-filtering", action="store_true",
+                        help="SVT-AV1 only: disable temporal filtering for alternate-reference and key frames")
     parser.add_argument("--audio", choices=("copy", "opus"), default="copy")
     parser.add_argument("--audio-tracks", type=audio_track_selection, default="all", metavar="all|none|0,2",
                         help="original audio tracks to keep, in listed order; zero-based audio indices; "
@@ -137,7 +139,10 @@ def request_from_args(args: argparse.Namespace):
     if args.vmaf_only and (args.recover_workdir or args.resume_workdir):
         raise EncodeError("--vmaf-only cannot be combined with recovery or resume")
     speed = args.speed if args.speed is not None else (6 if args.encoder == "svt-av1" else 4)
-    video = VideoOptions(args.encoder, speed, None, args.pix_format, args.film_grain, args.film_grain_denoise)
+    video = VideoOptions(args.encoder, speed, None, args.pix_format, args.film_grain, args.film_grain_denoise,
+                         args.disable_temporal_filtering)
+    if args.disable_temporal_filtering and (args.recover_workdir or args.vmaf_only):
+        raise EncodeError("--disable-temporal-filtering requires encoding or resume, not recovery or VMAF-only analysis")
     validate_video(video, require_rate=False)
     if args.recover_workdir and (args.film_grain or args.film_grain_denoise):
         raise EncodeError("Recovery preserves existing grain without encoding; omit --film-grain and --film-grain-denoise")

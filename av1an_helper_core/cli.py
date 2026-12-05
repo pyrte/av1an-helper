@@ -79,6 +79,8 @@ def make_parser(full_help: bool = False) -> argparse.ArgumentParser:
     batch.add_argument("--fail-fast", action="store_true", help=help_text("stop a batch on its first failure"))
     advanced.add_argument("--film-grain", type=int, default=0, metavar="0..50", help=help_text("native encoder-specific grain level (default: 0/off)"))
     advanced.add_argument("--grain-denoise", action="store_true", help=help_text("denoise the encoded base; requires positive --film-grain"))
+    advanced.add_argument("--disable-temporal-filtering", action="store_true",
+                          help=help_text("SVT-AV1 only: disable temporal filtering for alternate-reference and key frames"))
     advanced.add_argument("--opus-remap-surround", action="store_true", help=help_text("explicitly relabel side surround channels as back channels without mixing"))
     advanced.add_argument("--bit-depth", type=int, choices=(8, 10), default=10, help=help_text("YUV 4:2:0 output bit depth (default: 10)"))
     advanced.add_argument("--chunk-method", choices=("hybrid", "select", "segment", "bestsource", "lsmash", "ffms2", "dgdecnv"), help=help_text("otherwise let av1an choose an available method"))
@@ -132,7 +134,7 @@ def parse_request(argv: list[str]) -> Request:
     speed = args.speed if args.speed is not None else (6 if args.encoder == "svt-av1" else 4)
     rate = CrfQuality(args.crf) if args.crf is not None else TargetBitrate(args.video_bitrate)
     video = VideoOptions(args.encoder, speed, rate, "yuv420p10le" if args.bit_depth == 10 else "yuv420p",
-                         args.film_grain, int(args.grain_denoise))
+                         args.film_grain, int(args.grain_denoise), args.disable_temporal_filtering)
     audio = AudioOptions(args.audio, args.audio_bitrate, args.audio_tracks, args.opus_remap_surround)
     execution = ExecutionOptions(args.workers, args.threads, args.chunk_method, args.concat)
     destination = OutputSpec(args.output_dir or args.output, args.output_dir is not None, args.output_format, args.output_suffix)

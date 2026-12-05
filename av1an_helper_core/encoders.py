@@ -18,6 +18,8 @@ def grain_params(config: Config) -> list[str]:
 def video_params(config: Config) -> list[str]:
     if config.encoder == "svt-av1":
         result = ["--preset", str(config.speed), "--lp", str(config.threads), "--scd", "0", "--irefresh-type", "2"]
+        if config.disable_temporal_filtering:
+            result += ["--enable-tf", "0", "--enable-kf-tf", "0"]
         if config.mode == "crf":
             return result + ["--rc", "0", "--crf", format(config.crf, "f"), "--keyint", "-1"] + grain_params(config)
         # A finite closed GOP is required for SVT VBR; no inherited CRF/keyint=0 defaults.
@@ -52,6 +54,10 @@ def validate_video(video: VideoOptions, require_rate: bool = True) -> None:
     """Validate shared encoder semantics independently of the CLI spelling."""
     if video.encoder not in {"svt-av1", "libaom"}:
         raise EncodeError("Encoder must be svt-av1 or libaom")
+    if type(video.disable_temporal_filtering) is not bool:
+        raise EncodeError("Invalid temporal filtering setting: expected boolean")
+    if video.disable_temporal_filtering and video.encoder != "svt-av1":
+        raise EncodeError("--disable-temporal-filtering requires --encoder svt-av1")
     max_speed = 13 if video.encoder == "svt-av1" else 6
     if type(video.speed) is not int or not 0 <= video.speed <= max_speed:
         raise EncodeError(f"--speed for {video.encoder} must be between 0 and {max_speed}")

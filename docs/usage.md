@@ -103,6 +103,7 @@ The default `encode --help` shows common settings, including `--workers` and `--
 | `--fail-fast` | Stop a batch on its first failure; otherwise continue and summarize |
 | `--film-grain` | Native encoder-specific grain level `0..50`; default 0/off |
 | `--grain-denoise` | Opt in to denoising the encoded base; requires positive grain |
+| `--disable-temporal-filtering` | SVT-AV1 only: pass `--enable-tf 0 --enable-kf-tf 0`; omitted by default so the encoder keeps its existing filtering behavior |
 | `--opus-remap-surround` | Explicitly relabel side surround as back surround without mixing; requires Opus |
 | `--workers` | Av1an workers: `auto` (default), a positive integer, or `0` as an auto alias |
 | `--threads` | Per-worker encoder setting, default 2: SVT `--lp` parallelism level (1–6 on recent versions), or libaom thread count (1–64) |
@@ -118,6 +119,27 @@ The default `encode --help` shows common settings, including `--workers` and `--
 CRF and speed values are encoder-specific; equal numbers do not imply equal quality or encoding speed. Libaom's public `--crf` option maps to `--end-usage=q --cq-level=...`. Its one-pass quality mode is explicitly selected even though av1an normally defaults aom to two passes.
 
 VBR targets are approximate video averages, not total file bitrate or a maximum. Av1an performs its two passes per chunk; this does not provide the same global bit allocation as a monolithic whole-file two-pass encode. Audio and container overhead increase final file size. Opus uses unconstrained VBR (`-vbr on`), so its actual bitrate can differ from the requested target.
+
+## Disabling SVT-AV1 temporal filtering
+
+```sh
+python3 av1an_helper.py encode 'input.mkv' -o 'output.no-tf.mkv' \
+  --encoder svt-av1 --speed 2 --crf 20 --disable-temporal-filtering
+```
+
+This disables temporal filtering of alternate-reference and key frames by passing
+`--enable-tf 0 --enable-kf-tf 0` to the native SVT encoder through Av1an's
+`--video-params`. It is equivalent to FFmpeg's
+`-svtav1-params 'enable-tf=0:enable-kf-tf=0'`; do not pass that FFmpeg option
+directly to the helper. The flag works with CRF, two-pass VBR, directory batches,
+and legacy `-i` syntax. It does not enable the separate film-grain denoiser.
+
+Compare a short scene first: this may change detail retention, bitrate, and
+encoding speed, and is not a guaranteed fix for banding. The helper checks that
+the installed SVT build exposes both controls before encoding. Libaom rejects
+the flag. Saved manifests retain it for `resume`; manifests created before this
+option default to the previous behavior. Use a fresh encode to change filtering;
+`resume` and `recover` do not re-encode existing chunks.
 
 ## Encoding CPU and memory usage
 `--workers` sets the number of chunks encoded simultaneously. The default `auto` passes `--workers 0` to Av1an, which estimates a worker count rather than adjusting it to observed CPU usage. Its current SVT heuristic assumes roughly six logical CPUs per worker and also applies an estimated RAM limit. Thus, 16 available logical CPUs can produce only two workers even when CPU and memory capacity remain unused. The selected count appears in Av1an's `Queue ... Workers ...` output. See [Av1an's worker-selection code](https://github.com/rust-av/Av1an/blob/master/av1an-core/src/lib.rs).

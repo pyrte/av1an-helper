@@ -34,6 +34,12 @@ def dependencies(config: Config, info: dict[str, Any]) -> dict[str, str]:
             needed += ["--pass", "--stats"]
         if any(flag not in help_text for flag in needed):
             raise EncodeError("Installed SVT-AV1 lacks required options; use a recent SvtAv1EncApp build")
+        if config.disable_temporal_filtering:
+            needed = ["--enable-tf", "--enable-kf-tf"]
+            missing_flags = [flag for flag in needed if not re.search(re.escape(flag) + r"(?=\s|=|$)", help_text)]
+            if missing_flags:
+                raise EncodeError("Installed SVT-AV1 lacks temporal filtering controls: "
+                                  + ", ".join(missing_flags) + ". Use a recent SvtAv1EncApp build")
         preset_line = next((line for line in help_text.splitlines() if "--preset" in line and "[" in line), "")
         preset_range = re.search(r"\[(-?\d+)-(\d+)\]", preset_line)
         if preset_range and config.speed > int(preset_range[2]):
