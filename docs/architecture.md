@@ -18,6 +18,8 @@ standard library and invokes external media tools with argument lists.
 | `processes.py` | Captured/streamed subprocesses, deadlines, cancellation |
 | `storage.py` | Workdirs, publication, path protection, atomic JSON |
 | `retained.py` | Versioned manifests and saved-run validation |
+| `hdr.py` | HDR detection, resolved color parameters, dynamic metadata staging and final verification |
+| `preprocessing.py` | Conservative crop detection and expected cropped dimensions |
 | `grain.py` | Native grain capability and signaling checks |
 | `vmaf.py` | Comparison validation, decoded timelines, scoring, reports |
 | `workflows.py` | Encode, analysis, reuse, and sequential batch execution |

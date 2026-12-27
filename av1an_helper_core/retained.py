@@ -21,7 +21,9 @@ def check_resume(config: Config, info: dict[str, Any], ffprobe: str) -> int:
         raise EncodeError(f"Cannot safely resume: readable chunks.json and done.json are required in {cache}: {exc}") from exc
     if not isinstance(chunks, list) or not chunks or not isinstance(done, dict) or not isinstance(done.get("done"), dict):
         raise EncodeError("Cannot safely resume: invalid or empty av1an chunk state")
-    expected_encoder = "svt_av1" if config.encoder == "svt-av1" else "aom"
+    if config.video_options.hdr_mode in {"dolby-vision", "hdr10plus"} and len(chunks) != 1:
+        raise EncodeError("Dynamic HDR resume requires exactly one saved chunk")
+    expected_encoder = "svt_av1" if config.encoder in {"svt-av1", "svt-av1-hdr"} else "aom"
     expected_passes = 1 if config.mode == "crf" else 2
     names = set()
     frame_total = 0
@@ -98,12 +100,18 @@ def serialize_config(config: Config) -> dict:
         "video": {"encoder": video.encoder, "speed": video.speed, "rate": saved_rate,
                   "pix_format": video.pix_format, "film_grain": video.film_grain,
                   "film_grain_denoise": video.film_grain_denoise,
-                  "disable_temporal_filtering": video.disable_temporal_filtering},
+                  "disable_temporal_filtering": video.disable_temporal_filtering,
+                  "tune": video.tune, "temporal_filtering": video.temporal_filtering,
+                  "encoder_params": list(map(list, video.encoder_params)), "hdr_mode": video.hdr_mode,
+                  "color_params": list(map(list, video.color_params)), "crop": video.crop,
+                  "dolby_vision_rpu": video.dolby_vision_rpu, "hdr10plus_json": video.hdr10plus_json},
         "audio": {"mode": audio.mode, "bitrate_bps": audio.bitrate_bps,
                   "tracks": list(audio.tracks) if audio.tracks is not None else None,
-                  "remap_surround": audio.remap_surround},
+                  "remap_surround": audio.remap_surround, "track_modes": list(map(list, audio.track_modes))},
         "execution": {"workers": execution.workers, "threads": execution.threads,
-                      "chunk_method": execution.chunk_method, "concat": execution.concat},
+                      "chunk_method": execution.chunk_method, "concat": execution.concat,
+                      "split_method": execution.split_method, "extra_split": execution.extra_split,
+                      "scenes": str(execution.scenes) if execution.scenes else None},
         "encoder_params": video_params(config),
     }
 
@@ -130,10 +138,14 @@ def deserialize_config(data: dict) -> Config:
             rate = TargetBitrate(number(rate_data["kbps"], "bitrate", 1))
         else:
             raise EncodeError("Invalid manifest rate control")
-        video_options = VideoOptions(video["encoder"], number(video["speed"], "speed"), rate,
+        video_options = VideoOptions(video["encoder"], number(video["speed"], "speed", -3), rate,
                                      video["pix_format"], number(video["film_grain"], "grain"),
                                      number(video["film_grain_denoise"], "denoise"),
-                                     video.get("disable_temporal_filtering", False))
+                                     video.get("disable_temporal_filtering", False), tune=video.get("tune"),
+                                     temporal_filtering=video.get("temporal_filtering", "auto"),
+                                     encoder_params=tuple(tuple(x) for x in video.get("encoder_params", [])),
+                                     hdr_mode=video.get("hdr_mode", "auto"), color_params=tuple(tuple(x) for x in video.get("color_params", [])),
+                                     crop=video.get("crop"), dolby_vision_rpu=video.get("dolby_vision_rpu"), hdr10plus_json=video.get("hdr10plus_json"))
         validate_video(video_options)
         tracks = audio["tracks"]
         if tracks is not None:
@@ -147,14 +159,18 @@ def deserialize_config(data: dict) -> Config:
             raise EncodeError("Invalid manifest audio settings")
         if audio["mode"] == "copy" and (bitrate is not None or audio["remap_surround"]):
             raise EncodeError("Invalid manifest Opus settings for copied audio")
-        audio_options = AudioOptions(audio["mode"], bitrate, tracks, audio["remap_surround"])
+        audio_options = AudioOptions(audio["mode"], bitrate, tracks, audio["remap_surround"], tuple(tuple(x) for x in audio.get("track_modes", [])))
         workers = number(execution["workers"], "workers")
         threads = number(execution["threads"], "threads", 1)
         if threads > 64 or execution["concat"] not in {"auto", "mkvmerge", "ffmpeg"} or execution["chunk_method"] not in {
                 None, "hybrid", "select", "segment", "bestsource", "lsmash", "ffms2", "dgdecnv"}:
             raise EncodeError("Invalid manifest execution settings")
         result = Config(path(data["input"], "input"), path(data["output"], "output"), video_options, audio_options,
-                        ExecutionOptions(workers, threads, execution["chunk_method"], execution["concat"]))
+                        ExecutionOptions(workers, threads, execution["chunk_method"], execution["concat"],
+                                         execution.get("split_method"), execution.get("extra_split"),
+                                         path(execution["scenes"], "scenes") if execution.get("scenes") else None))
+        from .planning import validate_options
+        validate_options(result.video_options, result.audio_options, result.execution)
         if data["encoder_params"] != video_params(result):
             raise EncodeError("Manifest encoder parameters disagree with its saved settings")
         return result
@@ -174,7 +190,10 @@ def begin_state(work: Path, config: Config, info: dict, tools: dict[str, str]) -
             "source_probe_signature": probe_signature(info), "prepared": None,
             "audio_mapping": [index for index, _ in selected_audio(info, config)],
             "cache_path": str(work / "av1an"), "tools": executable_identities,
-            "grain_build": tools.get("grain_build")}
+            "grain_build": tools.get("grain_build"),
+            "dynamic_metadata": {value: file_identity(Path(value)) for value in
+                                 (config.video_options.dolby_vision_rpu, config.video_options.hdr10plus_json)
+                                 if value and value != "auto"}}
     atomic_json(work / MANIFEST_NAME, data)
 
 
@@ -226,6 +245,9 @@ def resolve_reuse(request):
         if data.get("workdir") != str(work) or data.get("cache_path") != str(work / "av1an"):
             raise EncodeError("Manifest/cache refers to a different working directory; keep it at its original location")
         original = deserialize_config(data["original"])
+        for value in (original.video_options.dolby_vision_rpu, original.video_options.hdr10plus_json):
+            if value and (value == "auto" or file_identity(Path(value)) != data.get("dynamic_metadata", {}).get(value)):
+                raise EncodeError("Retained dynamic HDR metadata changed or is missing")
         if data.get("prepared") is None:
             raise EncodeError("Input preparation did not complete; no prepared input can be reused")
         prepared = deserialize_config(data["prepared"])
@@ -253,13 +275,13 @@ def resolve_reuse(request):
                 raise EncodeError("Manifest audio mapping disagrees with its saved selection")
         analysis = request.analysis
         if analysis is not None:
-            analysis = replace(analysis, grain_provenance=(original.film_grain, original.film_grain_denoise))
+            analysis = replace(analysis, grain_provenance=(original.film_grain, original.film_grain_denoise), crop=original.video_options.crop)
         destination = OutputSpec(original.output, directory=False)
         if isinstance(request, ResumeRequest):
             settings = EncodeRequest(InputSpec(prepared.input), destination, prepared.video_options,
                                      prepared.audio_options, prepared.execution, request.publication, analysis)
             return replace(request, workdir=work, analysis=analysis, settings=settings, reference=original.input)
-        settings = RecoverySettings(prepared.input, destination, prepared.audio_options, original.input)
+        settings = RecoverySettings(prepared.input, destination, prepared.audio_options, original.input, video=original.video_options)
         return replace(request, workdir=work, analysis=analysis, settings=settings)
     except (EncodeError, OSError, KeyError, TypeError) as exc:
         raise EncodeError(f"Cannot safely reuse {work}: {exc}\n{fallback}") from exc

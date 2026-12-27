@@ -1,16 +1,24 @@
 # av1an helper
 
 Encode files or directories with av1an while preserving selected audio tracks,
-subtitles, attachments, chapters, and metadata. Choose SVT-AV1 or libaom,
+subtitles, attachments, chapters, and metadata. Choose SVT-AV1, SVT-AV1-HDR or libaom,
 one-pass quality or two-pass VBR, optional grain synthesis, and full-video VMAF.
 Directory batches process videos sequentially; av1an workers parallelize chunks
 within each video.
+
+## HDR and advanced encoding
+
+See [HDR and SVT-AV1-HDR](docs/hdr.md) for auto HDR metadata preservation,
+tunes, crop detection, scene reuse, mixed audio, experimental single-chunk
+Dolby Vision/HDR10+, and custom-model HDR VMAF. Use
+`encode --help-hdr`, `encode --help-encoder` or `encode --help-all` for controls.
+New features use the command-specific CLI; legacy options remain supported.
 
 ## Requirements
 
 - Python **3.10+**; no third-party Python packages are required at runtime.
 - **av1an**, **FFmpeg**, and **ffprobe** on `PATH`.
-- **SvtAv1EncApp** for SVT-AV1 or **aomenc** for libaom.
+- **SvtAv1EncApp** for SVT-AV1 or SVT-AV1-HDR (compatible build) or **aomenc** for libaom.
 - Optional **mkvmerge** (MKVToolNix) for preferred Matroska concatenation;
   required to repair severely misinterleaved Matroska output if detected.
 - FFmpeg with **libvmaf** for VMAF analysis.

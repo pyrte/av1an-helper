@@ -14,7 +14,8 @@ import tempfile
 import time
 from typing import Any
 from .media import aspect_ratio_text, parse_aspect_ratio, probe, streams
-from .models import Config, EncodeError
+from .models import Config, EncodeError, VmafOptions
+from .preprocessing import cropped_video
 from .processes import captured, stream_process
 from .storage import paths_alias, publish
 
@@ -54,17 +55,19 @@ def validate_vmaf_paths(config: Config, media: list[Path] | None = None) -> None
             raise EncodeError(f"VMAF report parent is not a writable directory: {parent}")
 
 
-def comparison_video(info: dict[str, Any]) -> dict[str, Any]:
+def comparison_video(info: dict[str, Any], options: VmafOptions | None = None) -> dict[str, Any]:
     videos = streams(info, "video")
     if not videos or videos[0].get("disposition", {}).get("attached_pic"):
         raise EncodeError("VMAF requires a real first video stream (0:v:0); remux cover art first")
     video = videos[0]
     hdr = {"smpte2084", "arib-std-b67"}
-    if (video.get("color_transfer") in hdr or video.get("color_primaries") == "bt2020"
+    if not (options and options.hdr) and (video.get("color_transfer") in hdr or video.get("color_primaries") == "bt2020"
             or any(any(word in side.get("side_data_type", "").lower()
                        for word in ("mastering", "content light", "dovi", "hdr"))
                    for side in video.get("side_data_list", []))):
         raise EncodeError(f"HDR video is unsupported by the standard {VMAF_MODEL} SDR model; no tone mapping is performed")
+    if options and options.hdr and (video.get("color_transfer") != "smpte2084" or video.get("color_primaries") != "bt2020" or video.get("pix_fmt") != "yuv420p10le"):
+        raise EncodeError("HDR VMAF requires matching 10-bit BT.2020 PQ sources and a compatible model; no tone mapping is performed")
     if video.get("pix_fmt") not in {"yuv420p", "yuv420p10le", "yuvj420p"}:
         raise EncodeError(f"Unsupported VMAF source pixel format {video.get('pix_fmt')!r}; supported: SDR 8/10-bit YUV 4:2:0")
     if video.get("field_order", "unknown") not in {"progressive", "unknown"}:
@@ -82,8 +85,9 @@ def rational(value: Any) -> float | None:
         return None
 
 
-def check_comparison(reference: dict[str, Any], distorted: dict[str, Any]) -> None:
-    before, after = comparison_video(reference), comparison_video(distorted)
+def check_comparison(reference: dict[str, Any], distorted: dict[str, Any], options: VmafOptions | None = None) -> None:
+    before, after = comparison_video(reference, options), comparison_video(distorted, options)
+    before = cropped_video(before, options.crop if options else None)
     for key in ("width", "height"):
         if before[key] != after[key]:
             raise EncodeError(f"VMAF {key} mismatch: {before[key]} -> {after[key]}; no resizing is performed")
@@ -116,14 +120,49 @@ def aspect_compatibility(before: dict[str, Any], after: dict[str, Any]) -> dict[
                      "Aspect compatibility could not be established because SAR is unknown: ") + values}
 
 
-def vmaf_command(reference: Path, distorted: Path, ffmpeg: str, threads: int) -> list[str]:
+def model_filter(options: VmafOptions | None) -> str:
+    if options and options.hdr and not options.model:
+        raise EncodeError("HDR VMAF requires a compatible custom model")
+    model = "model=path=vmaf-model.json" if options and options.model else f"model=version={VMAF_MODEL}"
+    features = {"psnr": "psnr", "ssim": "float_ssim", "cambi": "cambi"}
+    if options and options.features:
+        model += ":feature=" + "|".join("name=" + features[name] for name in options.features)
+    return model
+
+def stage_model(options: VmafOptions | None, work: Path) -> None:
+    if options and options.model:
+        shutil.copyfile(options.model, work / "vmaf-model.json")
+
+def extra_metrics(raw: dict, options: VmafOptions | None) -> dict:
+    if not options or not options.features:
+        return {}
+    prefixes = {"psnr": "psnr", "ssim": "float_ssim", "cambi": "cambi"}
+    pooled = raw.get("pooled_metrics", {})
+    result = {}
+    for feature in options.features:
+        keys = [key for key in pooled if key.startswith(prefixes[feature])]
+        if not keys:
+            raise EncodeError(f"Requested libvmaf feature {feature} produced no results")
+        for key in keys:
+            try:
+                values = [float(frame["metrics"][key]) for frame in raw["frames"]]
+                mean = float(pooled[key]["mean"])
+                if not all(math.isfinite(v) for v in (*values, mean)):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError) as exc:
+                raise EncodeError(f"Requested metric {key} lacks finite per-frame scores") from exc
+            result[key] = {"mean": mean, "minimum": min(values), "maximum": max(values), "frame_count": len(values)}
+    return result
+
+def vmaf_command(reference: Path, distorted: Path, ffmpeg: str, threads: int, options: VmafOptions | None = None) -> list[str]:
     # run_vmaf validates every original timestamp and both frame counts first.
     # Pair those validated frames by index on a comparison-only clock. With
     # original PTS, framesync can signal secondary EOF one tick after its last
     # frame, before a slightly later (but valid) rounded primary timestamp.
-    graph = (f"[0:v:0]settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[ref];"
+    crop = "crop=" + options.crop + "," if options and options.crop else ""
+    graph = (f"[0:v:0]{crop}settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[ref];"
              f"[1:v:0]settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[dist];"
-             f"[dist][ref]libvmaf=model=version={VMAF_MODEL}:n_threads={threads}:"
+             f"[dist][ref]libvmaf={model_filter(options)}:n_threads={threads}:"
              "n_subsample=1:log_fmt=json:log_path=vmaf.frames.json:shortest=1:repeatlast=0:ts_sync_mode=nearest[score]")
     return [ffmpeg, "-hide_banner", "-nostdin", "-nostats", "-xerror", "-i", str(reference),
             "-i", str(distorted), "-filter_complex", graph, "-map", "[score]", "-an", "-sn", "-dn",
@@ -136,19 +175,21 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
     log.write_text("VMAF preflight status: incomplete\n", encoding="utf-8")
     scratch = work / "vmaf-preflight"
     try:
-        comparison_video(reference)
+        comparison_video(reference, config.analysis)
         text = captured([tools["ffmpeg"], "-hide_banner", "-h", "filter=libvmaf"])
         if "libvmaf AVOptions" not in text or "ts_sync_mode" not in text:
             raise EncodeError("FFmpeg requires libvmaf and framesync ts_sync_mode support; install a compatible build")
         scratch.mkdir()
+        stage_model(config.analysis, scratch)
         graph = (f"[0:v]format={VMAF_PIX_FORMAT},split[ref][dist];[dist][ref]libvmaf="
-                 f"model=version={VMAF_MODEL}:n_threads={threads}:n_subsample=1:"
+                 f"{model_filter(config.analysis)}:n_threads={threads}:n_subsample=1:"
                  "log_fmt=json:log_path=vmaf.frames.json[score]")
         command = [tools["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-xerror",
                    "-f", "lavfi", "-i", "testsrc2=size=192x108:rate=24:duration=0.125",
                    "-filter_complex", graph, "-map", "[score]", "-an", "-f", "null", "-"]
         stream_process(command, scratch, log, lambda *args: None, timeout=60)
-        load_vmaf_scores(scratch / "vmaf.frames.json", 3)
+        raw, _ = load_vmaf_scores(scratch / "vmaf.frames.json", 3)
+        extra_metrics(raw, config.analysis)
     except BaseException as exc:
         status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
         with log.open("a", encoding="utf-8") as report:
@@ -164,7 +205,9 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
 def print_vmaf_plan(config: Config, reference: Path, ffmpeg: str, threads: int, reason: str) -> None:
     print(f"VMAF: {threads} libvmaf thread(s), {reason}. Decoding/filtering also use CPUs.", flush=True)
     print("VMAF command (in a dedicated working directory): "
-          + shlex.join(vmaf_command(reference, config.output, ffmpeg, threads)), flush=True)
+          + shlex.join(vmaf_command(reference, config.output, ffmpeg, threads, config.analysis)), flush=True)
+    if config.analysis.model:
+        print(f"Custom VMAF model: {config.analysis.model} (staged into workdir)")
     for kind, path in vmaf_report_paths(config).items():
         print(f"VMAF {kind} report: {path}", flush=True)
 
@@ -354,8 +397,9 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
         log.write_text("VMAF status: incomplete\nReference: " + str(reference) + "\nDistorted: "
                        + str(config.output) + "\n", encoding="utf-8")
         distorted_info = probe(config.output, tools["ffprobe"])
-        check_comparison(reference_info, distorted_info)
-        before, after = comparison_video(reference_info), comparison_video(distorted_info)
+        check_comparison(reference_info, distorted_info, config.analysis)
+        before, after = comparison_video(reference_info, config.analysis), comparison_video(distorted_info, config.analysis)
+        before = cropped_video(before, config.analysis.crop)
         aspect = aspect_compatibility(before, after)
         with log.open("a", encoding="utf-8") as report:
             report.write(aspect["note"] + "\n")
@@ -389,14 +433,15 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
             report.flush()
             ended = value == "end"
             progress.clear()
-        command = vmaf_command(reference, config.output, tools["ffmpeg"], threads)
+        stage_model(config.analysis, work)
+        command = vmaf_command(reference, config.output, tools["ffmpeg"], threads, config.analysis)
         elapsed = stream_process(command, work, log, update)
         if not ended:
             raise EncodeError("Incomplete VMAF run: no final FFmpeg progress record")
         raw, scores = load_vmaf_scores(work / "vmaf.frames.json", total)
         version = captured([tools["ffmpeg"], "-version"]).splitlines()[0]
         summary = {"status": "complete", "reference_path": str(reference), "encoded_path": str(config.output),
-                   "model": VMAF_MODEL, "ffmpeg_version": version, "libvmaf_version": str(raw.get("version", "unknown")),
+                   "model": str(config.analysis.model) if config.analysis.model else VMAF_MODEL, "hdr_model": config.analysis.hdr, "reference_crop": config.analysis.crop, "additional_metrics": extra_metrics(raw, config.analysis), "ffmpeg_version": version, "libvmaf_version": str(raw.get("version", "unknown")),
                    "resolved_threads": threads, "thread_selection_reason": reason,
                    "comparison_pixel_format": VMAF_PIX_FORMAT, "n_subsample": 1,
                    "reference_video": before, "encoded_video": after,
@@ -421,6 +466,8 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
                              "note": "Reconstructed statistical texture may differ from source noise; use metrics alongside visual evaluation."},
                    "statistics": vmaf_statistics(scores, original["timestamps"])}
         text = vmaf_summary_text(summary)
+        for name, metric in summary["additional_metrics"].items():
+            text += f"{name}: mean {metric['mean']:.6f}, min {metric['minimum']:.6f}, max {metric['maximum']:.6f}\n"
         with log.open("a", encoding="utf-8") as report:
             report.write("VMAF status: complete\n" + text + "Reproducibility metadata:\n"
                          + json.dumps(summary, indent=2, allow_nan=False) + "\n")

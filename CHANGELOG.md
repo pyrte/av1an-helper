@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — HDR and CLI extension
+
+- Grouped CLI help, source inspection, SVT-AV1-HDR/tuning and validated parameter overrides.
+- Per-input HDR10/HLG detection, resolved metadata and output verification.
+- Experimental single-chunk Dolby Vision/HDR10+ with staged metadata and frame-count validation.
+- Crop detection, scene settings, per-track audio modes, custom-model HDR VMAF and optional metrics.
+- Extended retained-state serialization and new regression tests. See [HDR guide](docs/hdr.md) for integration limitations.
+
+
 ## Unreleased
 
 - Add `--disable-temporal-filtering` for SVT-AV1 in both CLI syntaxes, with

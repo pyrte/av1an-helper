@@ -13,3 +13,5 @@ Start with [installation and quick examples](../README.md).
 - [Changelog](../CHANGELOG.md)
 - [Historical implementation records](archive/README.md)
 - [Repository cleanup plan](repository-cleanup-plan.md)
+
+- [HDR and SVT-AV1-HDR](hdr.md): automatic HDR metadata, tuning, cropping, mixed audio and dynamic HDR limits.

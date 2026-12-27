@@ -38,6 +38,14 @@ class VideoOptions:
     film_grain: int = 0
     film_grain_denoise: int = 0
     disable_temporal_filtering: bool = False
+    tune: int | None = None
+    temporal_filtering: str = "auto"
+    encoder_params: tuple[tuple[str, str], ...] = ()
+    hdr_mode: str = "auto"
+    color_params: tuple[tuple[str, str], ...] = ()
+    crop: str | None = None
+    dolby_vision_rpu: str | None = None
+    hdr10plus_json: str | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,7 @@ class AudioOptions:
     bitrate_bps: int | None = None
     tracks: tuple[int, ...] | None = None
     remap_surround: bool = False
+    track_modes: tuple[tuple[int, str, int | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,9 @@ class ExecutionOptions:
     threads: int = 2
     chunk_method: str | None = None
     concat: str = "auto"
+    split_method: str | None = None
+    extra_split: int | None = None
+    scenes: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +80,10 @@ class VmafOptions:
     threads: str | int = "auto"
     log: Path | None = None
     grain_provenance: tuple[int, int] | None = None
+    model: Path | None = None
+    hdr: bool = False
+    features: tuple[str, ...] = ()
+    crop: str | None = None
 
 
 @dataclass(frozen=True)
@@ -124,6 +140,7 @@ class RecoverySettings:
     audio: AudioOptions
     reference: Path | None = None
     batch: BatchOptions = field(default_factory=BatchOptions)
+    video: VideoOptions = field(default_factory=VideoOptions)
 
 
 @dataclass(frozen=True)

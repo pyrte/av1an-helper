@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from dataclasses import replace
 import re
 import shlex
 import shutil
@@ -25,11 +26,16 @@ def grain_signaling(path: Path, ffmpeg: str, frames: int = 16) -> dict[str, int]
             "packet_limit": frames}
 
 
+def grain_requested(config: Config) -> bool:
+    return bool(config.film_grain or float(dict(config.video_options.encoder_params).get("noise", "0")) > 0)
+
 def grain_preflight(config: Config, tools: dict[str, str], work: Path, cache: set[tuple[Any, ...]]) -> None:
     """Exercise compiled grain controls once per build/settings in a batch."""
-    if not config.film_grain or config.resume_workdir:
+    if not grain_requested(config) or config.resume_workdir:
         return
-    encoder = tools["SvtAv1EncApp" if config.encoder == "svt-av1" else "aomenc"]
+    if config.video_options.dolby_vision_rpu or config.video_options.hdr10plus_json:
+        config = replace(config, video_options=replace(config.video_options, dolby_vision_rpu=None, hdr10plus_json=None))
+    encoder = tools["SvtAv1EncApp" if config.encoder in {"svt-av1", "svt-av1-hdr"} else "aomenc"]
     identities = []
     for executable in (encoder, tools["ffmpeg"]):
         binary = Path(executable).resolve()
@@ -56,7 +62,7 @@ def grain_preflight(config: Config, tools: dict[str, str], work: Path, cache: se
         run([tools["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
              "nullsrc=s=320x192:r=24:d=2,geq=lum=96+32*X/W:cb=128:cr=128,noise=alls=18:allf=t+u:all_seed=1234",
              "-pix_fmt", config.pix_format, "-strict", "-1", "-f", "yuv4mpegpipe", "-y", str(source)])
-        if config.encoder == "svt-av1":
+        if config.encoder in {"svt-av1", "svt-av1-hdr"}:
             base = [encoder, "-i", str(source), "-b", str(encoded), *video_params(config)]
             passes = [[]] if config.mode == "crf" else [["--pass", str(p), "--stats", str(stats)] for p in (1, 2)]
         else:
@@ -80,7 +86,7 @@ def grain_preflight(config: Config, tools: dict[str, str], work: Path, cache: se
 
 
 def verify_grain(staged: Path, config: Config, tools: dict[str, str], work: Path) -> None:
-    if not config.film_grain and not config.recover_workdir:
+    if not grain_requested(config) and not config.recover_workdir:
         return
     signaling = grain_signaling(staged, tools["ffmpeg"])
     if config.recover_workdir:

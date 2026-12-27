@@ -62,7 +62,7 @@ class VmafUnits(unittest.TestCase):
                                       (OSError("VMAF I/O failure"), 1), (KeyboardInterrupt(), 130)):
                     with self.subTest(operation=operation, phase=phase, status=status, error=type(error).__name__):
                         self.output.write_bytes(b"previous output")
-                        info = self.video(codec_name="av1", **({"color_transfer": "smpte2084"}
+                        info = self.video(codec_name="av1", **({"color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "bt2020nc", "color_range": "tv", "pix_fmt": "yuv420p10le"}
                                                               if phase == "vmaf_preflight" else {}))
                         info["format"] = {"duration": "2"}
                         job_config = replace(config, operation=operation,
@@ -79,8 +79,9 @@ class VmafUnits(unittest.TestCase):
 
                         with ExitStack() as stack:
                             for name, value in (("probe", info), ("dependencies", tools), ("check_resume", 1),
-                                                ("resolve_vmaf_threads", (1, "test")), ("verify_grain", None)):
+                                                ("resolve_vmaf_threads", (1, "test")), ("verify_grain", None), ("verify_hdr", None)):
                                 stack.enter_context(patch.object(helper_workflows, name, return_value=value))
+                            stack.enter_context(patch("av1an_helper_core.hdr.frame_side_data", return_value=[]))
                             stack.enter_context(patch.object(shutil, "which", return_value=tools["ffprobe"]))
                             for name in ("finalize_metadata", "finalize_interleaving"):
                                 stack.enter_context(patch.object(helper_workflows, name, side_effect=lambda path, *a, **kw: path))
