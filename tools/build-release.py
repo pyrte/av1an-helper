@@ -14,8 +14,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 USER_DOCS = {"docs/README.md", "docs/usage.md", "docs/audio.md", "docs/vmaf.md",
-             "docs/film-grain.md", "docs/recovery.md", "docs/troubleshooting.md", "docs/architecture.md"}
-ROOT_FILES = {"av1an_helper.py", "README.md", "CHANGELOG.md", "LICENSE", "LICENSE.md"}
+             "docs/film-grain.md", "docs/hdr.md", "docs/recovery.md", "docs/troubleshooting.md", "docs/architecture.md", "docs/test-scenes.md"}
+ROOT_FILES = {"av1an_helper.py", "README.md", "CHANGELOG.md", "LICENSE", "LICENSE.md", "tools/test_scenes.py"}
 REQUIRED = {"av1an_helper.py", "README.md", "av1an_helper_core/__init__.py",
             "av1an_helper_core/cli.py", "av1an_helper_core/audio_selection.py"}
 
@@ -90,6 +90,14 @@ def build_release(repository: Path, tag: str, output_dir: Path) -> tuple[Path, s
             subprocess.run([sys.executable, str(Path(directory) / name / "av1an_helper.py"), "--help"],
                            cwd=working, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, check=True, timeout=30)
+            if "av1an_helper_core/test_scenes.py" in entries:
+                subprocess.run([sys.executable, str(Path(directory) / name / "av1an_helper.py"), "tools", "--help"],
+                               cwd=working, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, check=True, timeout=30)
+            if "tools/test_scenes.py" in entries:
+                subprocess.run([sys.executable, str(Path(directory) / name / "tools/test_scenes.py"), "--help"],
+                               cwd=working, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, check=True, timeout=30)
         temporary.replace(archive)
     finally:
         temporary.unlink(missing_ok=True)

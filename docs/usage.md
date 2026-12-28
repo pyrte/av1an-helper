@@ -81,6 +81,25 @@ Copy/Opus settings apply only to kept tracks. Discarded tracks do not undergo la
 
 Selecting a list or `none` first creates a **temporary stream-copy remux** with the requested tracks, because av1an does not expose supported audio mapping options. This copies the source video and other retained streams without re-encoding them and requires additional disk space and I/O. The default `all` selection skips this step. When no audio remains, a final stream-copy remux restores source subtitles, attachments, chapters, and global metadata that av1an would otherwise omit.
 
+## Source test scenes
+
+```sh
+python3 av1an_helper.py tools 'source.mkv' --auto 5 --strategy varied -o test-scenes
+python3 av1an_helper.py tools 'source.mkv' --times 9:15 30:00 -o test-scenes
+```
+
+The `tools` command defaults to 30-second, video-only, stream-copy clips
+and records timing and selection in one folder. Run
+`python3 av1an_helper.py tools --help` for options; see
+[the test-scenes guide](test-scenes.md) for the selection strategies, keyframe
+alignment, lossless exact mode and HDR limitations.
+
+## HDR and advanced controls
+
+The modern CLI also supports the grouped help menus, SVT-AV1-HDR, explicit
+tuning, HDR metadata detection, cropping, scene reuse, and per-track audio
+overrides. See [HDR and SVT-AV1-HDR](hdr.md) for the commands and limitations.
+
 ## Options
 The default `encode --help` shows common settings, including `--workers` and `--threads`; `encode --help-all` includes every option in the table. Advanced options remain usable without a separate enable flag.
 
@@ -89,7 +108,7 @@ The default `encode --help` shows common settings, including `--workers` and `--
 | `-o`, `--output` | Explicit `.mkv`, `.webm`, or `.mp4` output file; mutually exclusive with `--output-dir` |
 | `--output-dir` | Directory output with automatic naming; created during execution |
 | `--crf` / `--video-bitrate` | Choose exactly one: encoder-specific one-pass quality, or two-pass video target in integer **kbps** |
-| `--encoder` | `svt-av1` (default) or `libaom`; libaom maps to av1an's `aom` |
+| `--encoder` | `svt-av1` (default), `svt-av1-hdr`, or `libaom`; both SVT builds map to Av1an SVT, libaom maps to `aom` |
 | `--speed` | SVT preset 0–13, default 6; libaom good-mode speed 0–6, default 4; installed SVT limits are checked |
 | `--audio` | `copy` (default) or `opus`; applies only to kept tracks |
 | `--audio-tracks` | `all` (default), `none`, or ordered zero-based indices such as `2,0`; batches dynamically match titles/languages, with all tracks of a recorded language as fallback |

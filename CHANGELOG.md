@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — HDR and CLI extension
+
+- Run VMAF reference and distorted frame-count/timestamp checks in parallel, with labeled diagnostics and coordinated cancellation. Alignment requirements remain unchanged.
+
+- Add the `tools` command to the main CLI (with backward-compatible standalone launcher) for source test-scene extraction with default 30-second clips, manual timestamps, even or content-varied automatic selection, stream-copy verification and a JSON manifest.
+- Automatic crop now encloses all five sampled active picture rectangles instead of failing when samples disagree.
+
+- Grouped CLI help, source inspection, SVT-AV1-HDR/tuning and validated parameter overrides.
+- Per-input HDR10/HLG detection, resolved metadata and output verification.
+- Experimental single-chunk Dolby Vision/HDR10+ with staged metadata and frame-count validation.
+- Crop detection, scene settings, per-track audio modes, custom-model HDR VMAF and optional metrics.
+- Extended retained-state serialization and new regression tests. See [HDR guide](docs/hdr.md) for integration limitations.
+
+
 ## Unreleased
 
 - Add `--disable-temporal-filtering` for SVT-AV1 in both CLI syntaxes, with

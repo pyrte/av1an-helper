@@ -1,16 +1,24 @@
 # av1an helper
 
 Encode files or directories with av1an while preserving selected audio tracks,
-subtitles, attachments, chapters, and metadata. Choose SVT-AV1 or libaom,
+subtitles, attachments, chapters, and metadata. Choose SVT-AV1, SVT-AV1-HDR or libaom,
 one-pass quality or two-pass VBR, optional grain synthesis, and full-video VMAF.
 Directory batches process videos sequentially; av1an workers parallelize chunks
 within each video.
+
+## HDR and advanced encoding
+
+See [HDR and SVT-AV1-HDR](docs/hdr.md) for auto HDR metadata preservation,
+tunes, crop detection, scene reuse, mixed audio, experimental single-chunk
+Dolby Vision/HDR10+, and custom-model HDR VMAF. Use
+`encode --help-hdr`, `encode --help-encoder` or `encode --help-all` for controls.
+New features use the command-specific CLI; legacy options remain supported.
 
 ## Requirements
 
 - Python **3.10+**; no third-party Python packages are required at runtime.
 - **av1an**, **FFmpeg**, and **ffprobe** on `PATH`.
-- **SvtAv1EncApp** for SVT-AV1 or **aomenc** for libaom.
+- **SvtAv1EncApp** for SVT-AV1 or SVT-AV1-HDR (compatible build) or **aomenc** for libaom.
 - Optional **mkvmerge** (MKVToolNix) for preferred Matroska concatenation;
   required to repair severely misinterleaved Matroska output if detected.
 - FFmpeg with **libvmaf** for VMAF analysis.
@@ -70,6 +78,21 @@ Use `--recursive` to preserve a directory tree. Quote paths containing spaces.
 Append `--dry-run` to preview without creating outputs. Use
 `encode --help-all` for all batch and advanced options.
 
+## Create 30-second source test scenes
+
+```sh
+python3 av1an_helper.py tools 'source.mkv' --auto 5 --strategy varied -o test-scenes
+python3 av1an_helper.py tools 'source.mkv' --times 9:15 30:00 1:05:20 -o test-scenes
+```
+
+Run `python3 av1an_helper.py tools --help` for all options. The former
+standalone `tools/test_scenes.py` command still works from the full project.
+
+Clips use the original video stream by default and are saved in one folder
+with chronological names and a JSON timing manifest. Manual and automatic
+selection can be combined; see the [test-scenes guide](docs/test-scenes.md)
+for keyframe alignment, HDR limitations, and all options.
+
 ## Analyze or reuse a completed run
 
 ```sh
@@ -88,6 +111,7 @@ retained assembled encode. Both load saved settings from a new run’s manifest;
 | --- | --- |
 | Commands, options, batches, audio selection, CPU use | [Usage](docs/usage.md) |
 | Audio layouts, preflight, metadata, picture proportions | [Audio and verification](docs/audio.md) |
+| Source test clips, automatic and manual selection | [Test scenes](docs/test-scenes.md) |
 | Full-video scoring, timing checks, reports | [VMAF](docs/vmaf.md) |
 | Native grain estimation and playback signaling | [Film grain](docs/film-grain.md) |
 | Saved workdirs, resume, recovery, legacy syntax | [Recovery](docs/recovery.md) |

@@ -58,8 +58,12 @@ def stop_process(process: subprocess.Popen) -> None:
 
 
 def stream_process(command: list[str], work: Path, log: Path, on_line: Any,
-                   timeout: float | None = None) -> float:
-    """Drain both pipes with bounded memory and cancel the entire process group."""
+                   timeout: float | None = None, *, cancel_event: threading.Event | None = None) -> float:
+    """Drain both pipes, with optional cooperative cancellation from a caller."""
+    def check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise EncodeError(f"{Path(command[0]).name} cancelled")
+    check_cancel()
     started = time.monotonic()
     with log.open("a", encoding="utf-8") as report:
         report.write("Command: " + shlex.join(command) + "\n")
@@ -91,6 +95,7 @@ def stream_process(command: list[str], work: Path, log: Path, on_line: Any,
                 reader.start()
             ended = 0
             while ended < 2:
+                check_cancel()
                 if timeout is not None and time.monotonic() - started > timeout:
                     raise EncodeError(f"{Path(command[0]).name} timed out after {timeout:g}s")
                 try:
@@ -104,7 +109,17 @@ def stream_process(command: list[str], work: Path, log: Path, on_line: Any,
                     report.flush()
                 else:
                     on_line(line.rstrip("\r\n"), report, time.monotonic() - started)
-            code = process.wait()
+            # A child can close both pipes before exiting. Keep cancellation
+            # and timeout observable even during this final wait.
+            while True:
+                check_cancel()
+                if timeout is not None and time.monotonic() - started > timeout:
+                    raise EncodeError(f"{Path(command[0]).name} timed out after {timeout:g}s")
+                try:
+                    code = process.wait(timeout=0.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
             if code:
                 raise EncodeError(f"{Path(command[0]).name} exited with code {code}; inspect {log}")
         except BaseException:

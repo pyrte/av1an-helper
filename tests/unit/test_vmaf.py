@@ -9,6 +9,8 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from av1an_helper_core import legacy as helper_legacy
@@ -62,7 +64,7 @@ class VmafUnits(unittest.TestCase):
                                       (OSError("VMAF I/O failure"), 1), (KeyboardInterrupt(), 130)):
                     with self.subTest(operation=operation, phase=phase, status=status, error=type(error).__name__):
                         self.output.write_bytes(b"previous output")
-                        info = self.video(codec_name="av1", **({"color_transfer": "smpte2084"}
+                        info = self.video(codec_name="av1", **({"color_transfer": "smpte2084", "color_primaries": "bt2020", "color_space": "bt2020nc", "color_range": "tv", "pix_fmt": "yuv420p10le"}
                                                               if phase == "vmaf_preflight" else {}))
                         info["format"] = {"duration": "2"}
                         job_config = replace(config, operation=operation,
@@ -79,8 +81,9 @@ class VmafUnits(unittest.TestCase):
 
                         with ExitStack() as stack:
                             for name, value in (("probe", info), ("dependencies", tools), ("check_resume", 1),
-                                                ("resolve_vmaf_threads", (1, "test")), ("verify_grain", None)):
+                                                ("resolve_vmaf_threads", (1, "test")), ("verify_grain", None), ("verify_hdr", None)):
                                 stack.enter_context(patch.object(helper_workflows, name, return_value=value))
+                            stack.enter_context(patch("av1an_helper_core.hdr.frame_side_data", return_value=[]))
                             stack.enter_context(patch.object(shutil, "which", return_value=tools["ffprobe"]))
                             for name in ("finalize_metadata", "finalize_interleaving"):
                                 stack.enter_context(patch.object(helper_workflows, name, side_effect=lambda path, *a, **kw: path))
@@ -314,6 +317,74 @@ class VmafUnits(unittest.TestCase):
         self.assertEqual(summary["aspect_compatibility"]["status"], "unknown")
         self.assertIn("could not be established", (work / "vmaf.log").read_text())
 
+    def test_parallel_frame_checks_overlap_and_keep_reference_distorted_order(self):
+        barrier = threading.Barrier(2)
+        video = self.video()["streams"][0]
+        log = self.root / "vmaf.log"
+        def decode(path, ffprobe, metadata, work, diagnostic, *, label, cancel_event):
+            # A sequential implementation would time out waiting at this barrier.
+            barrier.wait(timeout=3)
+            diagnostic.write_text(f"Diagnostic for {label}\n")
+            return {"count": 7 if path == self.source else 9}
+        with patch.object(helper_vmaf, "decoded_timeline", side_effect=decode), redirect_stdout(io.StringIO()):
+            ref, dist = helper_vmaf.parallel_decoded_timelines(self.source, self.output, "ffprobe",
+                                                              video, video, self.root, log)
+        self.assertEqual((ref["count"], dist["count"]), (7, 9))
+        diagnostics = log.read_text()
+        self.assertIn("Diagnostic for reference", diagnostics)
+        self.assertIn("Diagnostic for distorted", diagnostics)
+        self.assertLess(diagnostics.index("Diagnostic for reference"), diagnostics.index("Diagnostic for distorted"))
+
+    def test_parallel_frame_check_failure_cancels_other_decoder(self):
+        barrier = threading.Barrier(2)
+        cancelled = threading.Event()
+        video = self.video()["streams"][0]
+        log = self.root / "vmaf.log"
+        def decode(path, ffprobe, metadata, work, diagnostic, *, label, cancel_event):
+            diagnostic.write_text(label)
+            barrier.wait(timeout=3)
+            if path == self.source:
+                raise helper_models.EncodeError("source decode failure")
+            if cancel_event.wait(3):
+                cancelled.set()
+                raise helper_models.EncodeError("sibling cancelled")
+            raise AssertionError("sibling did not receive cancellation")
+        with patch.object(helper_vmaf, "decoded_timeline", side_effect=decode), redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(helper_models.EncodeError, "source decode failure"):
+            helper_vmaf.parallel_decoded_timelines(self.source, self.output, "ffprobe", video, video, self.root, log)
+        self.assertTrue(cancelled.is_set())
+        self.assertIn("reference", log.read_text())
+        self.assertIn("distorted", log.read_text())
+
+    def test_parallel_main_interrupt_cancels_both_decoders(self):
+        barrier = threading.Barrier(3)
+        cancelled = [threading.Event(), threading.Event()]
+        video = self.video()["streams"][0]
+        def decode(path, ffprobe, metadata, work, diagnostic, *, label, cancel_event):
+            barrier.wait(timeout=3)
+            if cancel_event.wait(3):
+                cancelled[0 if path == self.source else 1].set()
+                raise helper_models.EncodeError("cancelled")
+            raise AssertionError("worker did not receive cancellation")
+        def interrupt(*args, **kwargs):
+            barrier.wait(timeout=3)
+            raise KeyboardInterrupt()
+        with patch.object(helper_vmaf, "decoded_timeline", side_effect=decode), \
+             patch.object(helper_vmaf, "wait", side_effect=interrupt), redirect_stdout(io.StringIO()), \
+             self.assertRaises(KeyboardInterrupt):
+            helper_vmaf.parallel_decoded_timelines(self.source, self.output, "ffprobe",
+                                                   video, video, self.root, self.root / "vmaf.log")
+        self.assertTrue(all(event.is_set() for event in cancelled))
+
+    def test_external_cancel_stops_real_subprocess(self):
+        cancel = threading.Event()
+        command = [sys.executable, "-u", "-c", "import time; print('ready', flush=True); time.sleep(60)"]
+        started = time.monotonic()
+        with self.assertRaisesRegex(helper_models.EncodeError, "cancelled"):
+            helper_processes.stream_process(command, self.root, self.root / "external-cancel.log",
+                                            lambda *args: cancel.set(), timeout=10, cancel_event=cancel)
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_timeline_rounding_accepts_offsets_but_rejects_drift_and_drop(self):
         before = {"count": 3, "period": 1 / 24, "normalized": [0, 1 / 24, 2 / 24], "duration": .125}
         after = {"count": 3, "period": 1 / 24, "normalized": [0, .042, .083], "duration": .125}
@@ -331,7 +402,7 @@ class VmafUnits(unittest.TestCase):
         for distorted, error in (({**reference, "count": 2}, "frame counts differ"),
                                   ({**reference, "normalized": [0, .042, .103]}, "timing mismatch")):
             with self.subTest(error=error), patch.object(helper_vmaf, "probe", return_value=self.video()), \
-                 patch.object(helper_vmaf, "decoded_timeline", side_effect=[reference, distorted]), \
+                 patch.object(helper_vmaf, "decoded_timeline", side_effect=lambda path, *args, **kwargs: reference if path == self.source else distorted), \
                  patch.object(helper_vmaf, "stream_process") as score, self.assertRaisesRegex(helper_models.EncodeError, error):
                 helper_vmaf.run_vmaf(self.config(), self.source, self.video(),
                                      {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"}, work, 1, "test")

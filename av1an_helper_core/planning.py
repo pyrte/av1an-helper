@@ -27,11 +27,20 @@ def validate_options(video, audio, execution) -> None:
         raise EncodeError("--workers must be 0 or a positive integer")
     if type(execution.threads) is not int or not 1 <= execution.threads <= 64:
         raise EncodeError("--threads must be between 1 and 64")
+    if execution.extra_split is not None and (type(execution.extra_split) is not int or execution.extra_split < 0):
+        raise EncodeError("--extra-split must be zero or a positive frame count")
+    if execution.split_method not in {None, "av-scenechange", "none"}:
+        raise EncodeError("Invalid split method")
     if audio.mode not in {"copy", "opus"}:
         raise EncodeError("Audio mode must be copy or opus")
     if audio.mode == "copy" and audio.bitrate_bps is not None:
         raise EncodeError("--audio-bitrate requires --audio opus")
-    if audio.remap_surround and audio.mode != "opus":
+    seen = set()
+    for index, mode, bitrate in audio.track_modes:
+        if type(index) is not int or index < 0 or index in seen or mode not in {"copy", "opus"} or (bitrate is not None and (type(bitrate) is not int or bitrate <= 0 or mode != "opus")):
+            raise EncodeError("Invalid or duplicate per-track audio override")
+        seen.add(index)
+    if audio.remap_surround and audio.mode != "opus" and not any(mode == "opus" for _, mode, _ in audio.track_modes):
         raise EncodeError("--opus-remap-surround requires --audio opus")
 
 
@@ -82,6 +91,15 @@ def validate_file(config: Config) -> None:
             raise EncodeError(f"Original reference does not exist: {reference}")
         if reference == destination or (destination.exists() and os.path.samefile(reference, destination)):
             raise EncodeError("Output would replace the original reference")
+    from .storage import paths_alias
+    protected = [p for p in (config.execution.scenes,
+                             config.analysis.model if config.analysis else None,
+                             *(Path(value).expanduser() for value in (config.video_options.dolby_vision_rpu, config.video_options.hdr10plus_json) if value and value != "auto")) if p is not None]
+    for path in protected:
+        if paths_alias(path, source) or paths_alias(path, destination):
+            raise EncodeError(f"Auxiliary path must not alias input/output media: {path}")
+        if config.vmaf and any(paths_alias(path, report) for report in vmaf_report_paths(config).values()):
+            raise EncodeError(f"Auxiliary path aliases a report: {path}")
     if config.vmaf and not should_skip_encode(config):
         validate_vmaf_paths(config, [source, destination, config.reference_input or source])
 def discover_inputs(source: Path, output_dir: Path, recursive: bool) -> list[Path]:
@@ -128,7 +146,7 @@ def plan_request(request: Request) -> JobPlan:
         else:
             from .models import InputSpec
             source_spec, output_spec = InputSpec(settings.source), settings.destination
-            video, audio, execution = VideoOptions(), settings.audio, ExecutionOptions()
+            video, audio, execution = settings.video, settings.audio, ExecutionOptions()
             batch_options = settings.batch
         if request.output is not None:
             output_spec = replace(output_spec, path=request.output, directory=False)
@@ -141,6 +159,9 @@ def plan_request(request: Request) -> JobPlan:
         if request.container_hint is not None and request.distorted.expanduser().resolve().suffix.lower() != "." + request.container_hint:
             raise EncodeError("--output-format must match the specified output file extension")
         analysis = replace(request.analysis, log=request.analysis.log.expanduser().absolute() if request.analysis.log else None)
+        if analysis.crop:
+            from .preprocessing import crop_values
+            crop_values(analysis.crop)
         job = Config(request.reference.expanduser().resolve(), request.distorted.expanduser().resolve(),
                      execution=request.execution, publication=request.publication, analysis=analysis, operation="vmaf")
         validate_file(job)
@@ -160,6 +181,19 @@ def plan_request(request: Request) -> JobPlan:
     if not source.is_file() and not source.is_dir():
         raise EncodeError(f"Input file or directory does not exist: {source}")
     batch = source.is_dir()
+    if batch and audio.track_modes:
+        raise EncodeError("Per-track audio overrides require a single input file")
+    if execution.scenes is not None:
+        if batch:
+            raise EncodeError("--scenes requires one input file")
+        scenes = execution.scenes.expanduser().resolve()
+        if scenes in {source, destination} or scenes.exists() and not scenes.is_file():
+            raise EncodeError("Scene file must be separate from media paths")
+        execution = replace(execution, scenes=scenes)
+    for metadata in (video.dolby_vision_rpu, video.hdr10plus_json):
+        if metadata and metadata != "auto" and batch:
+            raise EncodeError("Explicit dynamic metadata files require a single input")
+
     if not batch and (batch_options.recursive or batch_options.fail_fast):
         raise EncodeError("--recursive and --fail-fast require an input directory")
     if batch and operation in {"resume", "recover"}:

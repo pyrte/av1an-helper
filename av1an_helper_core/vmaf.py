@@ -1,6 +1,7 @@
 """Vmaf for av1an helper."""
 from __future__ import annotations
 
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from decimal import Decimal
 from fractions import Fraction
 import json
@@ -11,10 +12,12 @@ import shlex
 import shutil
 import statistics
 import tempfile
+import threading
 import time
 from typing import Any
 from .media import aspect_ratio_text, parse_aspect_ratio, probe, streams
-from .models import Config, EncodeError
+from .models import Config, EncodeError, VmafOptions
+from .preprocessing import cropped_video
 from .processes import captured, stream_process
 from .storage import paths_alias, publish
 
@@ -54,17 +57,19 @@ def validate_vmaf_paths(config: Config, media: list[Path] | None = None) -> None
             raise EncodeError(f"VMAF report parent is not a writable directory: {parent}")
 
 
-def comparison_video(info: dict[str, Any]) -> dict[str, Any]:
+def comparison_video(info: dict[str, Any], options: VmafOptions | None = None) -> dict[str, Any]:
     videos = streams(info, "video")
     if not videos or videos[0].get("disposition", {}).get("attached_pic"):
         raise EncodeError("VMAF requires a real first video stream (0:v:0); remux cover art first")
     video = videos[0]
     hdr = {"smpte2084", "arib-std-b67"}
-    if (video.get("color_transfer") in hdr or video.get("color_primaries") == "bt2020"
+    if not (options and options.hdr) and (video.get("color_transfer") in hdr or video.get("color_primaries") == "bt2020"
             or any(any(word in side.get("side_data_type", "").lower()
                        for word in ("mastering", "content light", "dovi", "hdr"))
                    for side in video.get("side_data_list", []))):
         raise EncodeError(f"HDR video is unsupported by the standard {VMAF_MODEL} SDR model; no tone mapping is performed")
+    if options and options.hdr and (video.get("color_transfer") != "smpte2084" or video.get("color_primaries") != "bt2020" or video.get("pix_fmt") != "yuv420p10le"):
+        raise EncodeError("HDR VMAF requires matching 10-bit BT.2020 PQ sources and a compatible model; no tone mapping is performed")
     if video.get("pix_fmt") not in {"yuv420p", "yuv420p10le", "yuvj420p"}:
         raise EncodeError(f"Unsupported VMAF source pixel format {video.get('pix_fmt')!r}; supported: SDR 8/10-bit YUV 4:2:0")
     if video.get("field_order", "unknown") not in {"progressive", "unknown"}:
@@ -82,8 +87,9 @@ def rational(value: Any) -> float | None:
         return None
 
 
-def check_comparison(reference: dict[str, Any], distorted: dict[str, Any]) -> None:
-    before, after = comparison_video(reference), comparison_video(distorted)
+def check_comparison(reference: dict[str, Any], distorted: dict[str, Any], options: VmafOptions | None = None) -> None:
+    before, after = comparison_video(reference, options), comparison_video(distorted, options)
+    before = cropped_video(before, options.crop if options else None)
     for key in ("width", "height"):
         if before[key] != after[key]:
             raise EncodeError(f"VMAF {key} mismatch: {before[key]} -> {after[key]}; no resizing is performed")
@@ -116,14 +122,49 @@ def aspect_compatibility(before: dict[str, Any], after: dict[str, Any]) -> dict[
                      "Aspect compatibility could not be established because SAR is unknown: ") + values}
 
 
-def vmaf_command(reference: Path, distorted: Path, ffmpeg: str, threads: int) -> list[str]:
+def model_filter(options: VmafOptions | None) -> str:
+    if options and options.hdr and not options.model:
+        raise EncodeError("HDR VMAF requires a compatible custom model")
+    model = "model=path=vmaf-model.json" if options and options.model else f"model=version={VMAF_MODEL}"
+    features = {"psnr": "psnr", "ssim": "float_ssim", "cambi": "cambi"}
+    if options and options.features:
+        model += ":feature=" + "|".join("name=" + features[name] for name in options.features)
+    return model
+
+def stage_model(options: VmafOptions | None, work: Path) -> None:
+    if options and options.model:
+        shutil.copyfile(options.model, work / "vmaf-model.json")
+
+def extra_metrics(raw: dict, options: VmafOptions | None) -> dict:
+    if not options or not options.features:
+        return {}
+    prefixes = {"psnr": "psnr", "ssim": "float_ssim", "cambi": "cambi"}
+    pooled = raw.get("pooled_metrics", {})
+    result = {}
+    for feature in options.features:
+        keys = [key for key in pooled if key.startswith(prefixes[feature])]
+        if not keys:
+            raise EncodeError(f"Requested libvmaf feature {feature} produced no results")
+        for key in keys:
+            try:
+                values = [float(frame["metrics"][key]) for frame in raw["frames"]]
+                mean = float(pooled[key]["mean"])
+                if not all(math.isfinite(v) for v in (*values, mean)):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError) as exc:
+                raise EncodeError(f"Requested metric {key} lacks finite per-frame scores") from exc
+            result[key] = {"mean": mean, "minimum": min(values), "maximum": max(values), "frame_count": len(values)}
+    return result
+
+def vmaf_command(reference: Path, distorted: Path, ffmpeg: str, threads: int, options: VmafOptions | None = None) -> list[str]:
     # run_vmaf validates every original timestamp and both frame counts first.
     # Pair those validated frames by index on a comparison-only clock. With
     # original PTS, framesync can signal secondary EOF one tick after its last
     # frame, before a slightly later (but valid) rounded primary timestamp.
-    graph = (f"[0:v:0]settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[ref];"
+    crop = "crop=" + options.crop + "," if options and options.crop else ""
+    graph = (f"[0:v:0]{crop}settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[ref];"
              f"[1:v:0]settb=AVTB,setpts=N,format={VMAF_PIX_FORMAT}[dist];"
-             f"[dist][ref]libvmaf=model=version={VMAF_MODEL}:n_threads={threads}:"
+             f"[dist][ref]libvmaf={model_filter(options)}:n_threads={threads}:"
              "n_subsample=1:log_fmt=json:log_path=vmaf.frames.json:shortest=1:repeatlast=0:ts_sync_mode=nearest[score]")
     return [ffmpeg, "-hide_banner", "-nostdin", "-nostats", "-xerror", "-i", str(reference),
             "-i", str(distorted), "-filter_complex", graph, "-map", "[score]", "-an", "-sn", "-dn",
@@ -136,19 +177,21 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
     log.write_text("VMAF preflight status: incomplete\n", encoding="utf-8")
     scratch = work / "vmaf-preflight"
     try:
-        comparison_video(reference)
+        comparison_video(reference, config.analysis)
         text = captured([tools["ffmpeg"], "-hide_banner", "-h", "filter=libvmaf"])
         if "libvmaf AVOptions" not in text or "ts_sync_mode" not in text:
             raise EncodeError("FFmpeg requires libvmaf and framesync ts_sync_mode support; install a compatible build")
         scratch.mkdir()
+        stage_model(config.analysis, scratch)
         graph = (f"[0:v]format={VMAF_PIX_FORMAT},split[ref][dist];[dist][ref]libvmaf="
-                 f"model=version={VMAF_MODEL}:n_threads={threads}:n_subsample=1:"
+                 f"{model_filter(config.analysis)}:n_threads={threads}:n_subsample=1:"
                  "log_fmt=json:log_path=vmaf.frames.json[score]")
         command = [tools["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-xerror",
                    "-f", "lavfi", "-i", "testsrc2=size=192x108:rate=24:duration=0.125",
                    "-filter_complex", graph, "-map", "[score]", "-an", "-f", "null", "-"]
         stream_process(command, scratch, log, lambda *args: None, timeout=60)
-        load_vmaf_scores(scratch / "vmaf.frames.json", 3)
+        raw, _ = load_vmaf_scores(scratch / "vmaf.frames.json", 3)
+        extra_metrics(raw, config.analysis)
     except BaseException as exc:
         status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
         with log.open("a", encoding="utf-8") as report:
@@ -164,21 +207,24 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
 def print_vmaf_plan(config: Config, reference: Path, ffmpeg: str, threads: int, reason: str) -> None:
     print(f"VMAF: {threads} libvmaf thread(s), {reason}. Decoding/filtering also use CPUs.", flush=True)
     print("VMAF command (in a dedicated working directory): "
-          + shlex.join(vmaf_command(reference, config.output, ffmpeg, threads)), flush=True)
+          + shlex.join(vmaf_command(reference, config.output, ffmpeg, threads, config.analysis)), flush=True)
+    if config.analysis.model:
+        print(f"Custom VMAF model: {config.analysis.model} (staged into workdir)")
     for kind, path in vmaf_report_paths(config).items():
         print(f"VMAF {kind} report: {path}", flush=True)
 
 
 def decoded_timeline(path: Path, ffprobe: str, video: dict[str, Any], work: Path,
-                     log: Path) -> dict[str, Any]:
+                     log: Path, *, label: str = "", cancel_event: threading.Event | None = None) -> dict[str, Any]:
     """Decode rather than trust container nb_frames/duration estimates."""
+    prefix = f"VMAF {label}" if label else "VMAF"
     timestamps: list[float] = []
     last_duration = None
     last_update = 0.0
     command = [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
                "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
                "-of", "compact=p=1:nk=0", str(path)]
-    print(f"VMAF: checking decoded frame count and timing: {path}", flush=True)
+    print(f"{prefix}: checking decoded frame count and timing: {path}", flush=True)
     def frame(line: str, report: Any, elapsed: float) -> None:
         nonlocal last_duration, last_update
         if not line.startswith("frame|"):
@@ -193,9 +239,9 @@ def decoded_timeline(path: Path, ffprobe: str, video: dict[str, Any], work: Path
         timestamps.append(stamp)
         last_duration = rational(fields.get("duration_time", fields.get("pkt_duration_time")))
         if elapsed - last_update >= 5:
-            print(f"VMAF timing check: {len(timestamps)} decoded frames, {elapsed:.0f}s elapsed", flush=True)
+            print(f"{prefix} timing check: {len(timestamps)} decoded frames, {elapsed:.0f}s elapsed", flush=True)
             last_update = elapsed
-    stream_process(command, work, log, frame)
+    stream_process(command, work, log, frame, cancel_event=cancel_event)
     if not timestamps:
         raise EncodeError(f"No decoded video frames in {path}")
     start = timestamps[0]
@@ -205,6 +251,53 @@ def decoded_timeline(path: Path, ffprobe: str, video: dict[str, Any], work: Path
     return {"timestamps": timestamps, "normalized": normalized, "count": len(timestamps),
             "start_time": start, "duration": normalized[-1] + (last_duration or period), "period": period,
             "minimum_frame_interval": min(deltas) if deltas else period}
+
+
+def parallel_decoded_timelines(reference: Path, distorted: Path, ffprobe: str,
+                               before: dict[str, Any], after: dict[str, Any],
+                               work: Path, log: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate both inputs independently, with no scoring until both finish.
+
+    Each worker owns its subprocess and diagnostic log. On either failure or
+    Ctrl+C in the main thread, signal both workers before waiting for shutdown.
+    """
+    cancellation = threading.Event()
+    inputs = (("reference", reference, before), ("distorted", distorted, after))
+    logs = [work / f"vmaf-{label}-timing.log" for label, _, _ in inputs]
+    for path in logs:
+        path.write_text("", encoding="utf-8")
+    print("VMAF: checking reference and distorted timelines in parallel...", flush=True)
+    started = time.monotonic()
+    try:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="vmaf-timing") as executor:
+            futures = []
+            try:
+                for (label, path, video), diagnostic in zip(inputs, logs):
+                    futures.append(executor.submit(decoded_timeline, path, ffprobe, video, work, diagnostic,
+                                                   label=label, cancel_event=cancellation))
+                completed, _ = wait(futures, return_when=FIRST_EXCEPTION)
+                # FIRST_EXCEPTION returns early only on failure. In that case
+                # raise the original exception, not the sibling's cancellation.
+                for future in futures:
+                    if future in completed:
+                        future.result()
+                original, encoded = (future.result() for future in futures)
+            except BaseException:
+                cancellation.set()
+                for future in futures:
+                    future.cancel()
+                raise
+        print(f"VMAF: both frame checks completed in {time.monotonic() - started:.1f}s "
+              f"({original['count']} reference, {encoded['count']} distorted frames)", flush=True)
+        return original, encoded
+    finally:
+        # Merge only after the worker threads have exited. Logs stay separate
+        # on disk as well, so simultaneous stderr messages cannot interleave.
+        with log.open("a", encoding="utf-8") as report:
+            for (label, _, _), diagnostic in zip(inputs, logs):
+                report.write(f"\nVMAF {label} decoded timeline diagnostics:\n")
+                with diagnostic.open(encoding="utf-8", errors="replace") as source:
+                    shutil.copyfileobj(source, report)
 
 
 def validate_timelines(reference: dict[str, Any], distorted: dict[str, Any],
@@ -354,13 +447,16 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
         log.write_text("VMAF status: incomplete\nReference: " + str(reference) + "\nDistorted: "
                        + str(config.output) + "\n", encoding="utf-8")
         distorted_info = probe(config.output, tools["ffprobe"])
-        check_comparison(reference_info, distorted_info)
-        before, after = comparison_video(reference_info), comparison_video(distorted_info)
+        check_comparison(reference_info, distorted_info, config.analysis)
+        before, after = comparison_video(reference_info, config.analysis), comparison_video(distorted_info, config.analysis)
+        before = cropped_video(before, config.analysis.crop)
         aspect = aspect_compatibility(before, after)
         with log.open("a", encoding="utf-8") as report:
             report.write(aspect["note"] + "\n")
-        original = decoded_timeline(reference, tools["ffprobe"], before, work, log)
-        encoded = decoded_timeline(config.output, tools["ffprobe"], after, work, log)
+        check_started = time.monotonic()
+        original, encoded = parallel_decoded_timelines(reference, config.output, tools["ffprobe"],
+                                                       before, after, work, log)
+        frame_check_elapsed = time.monotonic() - check_started
         tolerance = validate_timelines(original, encoded, before, after)
         with log.open("a", encoding="utf-8") as report:
             report.write("Decoded frame counts and original timestamps validated. "
@@ -389,14 +485,15 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
             report.flush()
             ended = value == "end"
             progress.clear()
-        command = vmaf_command(reference, config.output, tools["ffmpeg"], threads)
+        stage_model(config.analysis, work)
+        command = vmaf_command(reference, config.output, tools["ffmpeg"], threads, config.analysis)
         elapsed = stream_process(command, work, log, update)
         if not ended:
             raise EncodeError("Incomplete VMAF run: no final FFmpeg progress record")
         raw, scores = load_vmaf_scores(work / "vmaf.frames.json", total)
         version = captured([tools["ffmpeg"], "-version"]).splitlines()[0]
         summary = {"status": "complete", "reference_path": str(reference), "encoded_path": str(config.output),
-                   "model": VMAF_MODEL, "ffmpeg_version": version, "libvmaf_version": str(raw.get("version", "unknown")),
+                   "model": str(config.analysis.model) if config.analysis.model else VMAF_MODEL, "hdr_model": config.analysis.hdr, "reference_crop": config.analysis.crop, "additional_metrics": extra_metrics(raw, config.analysis), "ffmpeg_version": version, "libvmaf_version": str(raw.get("version", "unknown")),
                    "resolved_threads": threads, "thread_selection_reason": reason,
                    "comparison_pixel_format": VMAF_PIX_FORMAT, "n_subsample": 1,
                    "reference_video": before, "encoded_video": after,
@@ -405,6 +502,7 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
                    "decoded_reference_frame_count": total, "decoded_encoded_frame_count": encoded["count"],
                    "reference_start_time_seconds": original["start_time"],
                    "encoded_start_time_seconds": encoded["start_time"], "duration_seconds": original["duration"],
+                   "elapsed_frame_check_seconds": frame_check_elapsed,
                    "elapsed_analysis_seconds": elapsed, "elapsed_total_seconds": time.monotonic() - started,
                    "analysis_fps": total / elapsed if elapsed else 0, "command": command,
                    "conversions": ["Original decoded timelines validated with independently normalized starting timestamps.",
@@ -421,6 +519,8 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
                              "note": "Reconstructed statistical texture may differ from source noise; use metrics alongside visual evaluation."},
                    "statistics": vmaf_statistics(scores, original["timestamps"])}
         text = vmaf_summary_text(summary)
+        for name, metric in summary["additional_metrics"].items():
+            text += f"{name}: mean {metric['mean']:.6f}, min {metric['minimum']:.6f}, max {metric['maximum']:.6f}\n"
         with log.open("a", encoding="utf-8") as report:
             report.write("VMAF status: complete\n" + text + "Reproducibility metadata:\n"
                          + json.dumps(summary, indent=2, allow_nan=False) + "\n")

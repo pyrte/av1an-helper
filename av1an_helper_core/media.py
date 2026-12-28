@@ -89,6 +89,8 @@ def selected_audio(info: dict[str, Any], config: Config) -> list[tuple[int, dict
             available = f"0..{len(tracks) - 1}" if tracks else "none (input has no audio)"
             raise EncodeError(f"Audio track index {index} is unavailable; available audio indices: {available}")
         selected.append((index, tracks[index]))
+    if any(index >= len(selected) for index, _, _ in config.audio_options.track_modes):
+        raise EncodeError("Per-track audio override refers to an unavailable output track")
     return selected
 
 
@@ -102,9 +104,13 @@ def selection_dispositions(config: Config, info: dict[str, Any]) -> list[str]:
     return result
 
 
-def output_audio_layout(config: Config, track: dict[str, Any]) -> str | None:
+def audio_action(config: Config, index: int) -> tuple[str, int | None]:
+    return next(((mode, bitrate) for idx, mode, bitrate in config.audio_options.track_modes if idx == index),
+                (config.audio, config.audio_bitrate))
+
+def output_audio_layout(config: Config, track: dict[str, Any], index: int = 0) -> str | None:
     layout = track.get("channel_layout")
-    if config.audio == "opus" and config.opus_remap_surround and layout in OPUS_SURROUND_REMAPS:
+    if audio_action(config, index)[0] == "opus" and config.opus_remap_surround and layout in OPUS_SURROUND_REMAPS:
         return OPUS_SURROUND_REMAPS[layout][0]
     return layout
 
@@ -117,11 +123,12 @@ def check_input(info: dict[str, Any], config: Config) -> None:
     if streams(info, "data"):
         raise EncodeError("Input contains data streams that av1an cannot preserve; remux the intended streams first")
     audio = selected_audio(info, config)
-    for index, track in audio:
-        if config.audio != "opus":
+    for out_index, (index, track) in enumerate(audio):
+        action, override_bitrate = audio_action(config, out_index)
+        if action != "opus":
             continue
         layout = track.get("channel_layout", "unknown")
-        output_layout = output_audio_layout(config, track)
+        output_layout = output_audio_layout(config, track, out_index)
         count = int(track.get("channels", 0))
         if OPUS_LAYOUTS.get(output_layout) != count:
             hint = ("Use --opus-remap-surround to relabel the surround channels as back channels without mixing, "
@@ -132,7 +139,7 @@ def check_input(info: dict[str, Any], config: Config) -> None:
                 + hint + "or use --audio copy to preserve the original layout. "
                 "Supported Opus layouts: " + ", ".join(OPUS_LAYOUTS)
             )
-        bitrate = config.audio_bitrate or count * 64_000
+        bitrate = override_bitrate or count * 64_000
         if not 500 <= bitrate <= count * 256_000:
             raise EncodeError(f"Opus bitrate for track {index} must be 500..{count * 256_000} bits/s. "
                               "Bare numbers are bits/s; use a k suffix for kbps (for example, 240k).")
@@ -141,24 +148,28 @@ def check_input(info: dict[str, Any], config: Config) -> None:
             raise EncodeError("WebM cannot retain attachments; use .mkv")
         if any(s.get("codec_name") != "webvtt" for s in streams(info, "subtitle")):
             raise EncodeError("WebM requires WebVTT subtitles; use .mkv to preserve these subtitles")
-        if config.audio == "copy" and any(s.get("codec_name") not in {"opus", "vorbis"} for _, s in audio):
+        if any(audio_action(config, i)[0] == "copy" and s.get("codec_name") not in {"opus", "vorbis"} for i, (_, s) in enumerate(audio)):
             raise EncodeError("WebM audio must be Opus or Vorbis; select --audio opus or use .mkv")
     if config.output.suffix.lower() == ".mp4" and streams(info, "attachment"):
         raise EncodeError("MP4 cannot retain these attachments; use .mkv")
 
 
 def audio_params(config: Config, info: dict[str, Any]) -> list[str]:
-    if config.audio == "copy":
+    if config.audio == "copy" and not config.audio_options.track_modes:
         return ["-c:a", "copy"] + selection_dispositions(config, info)
     result: list[str] = []
     for index, (_, track) in enumerate(selected_audio(info, config)):
         count = int(track["channels"])
         spec = f":a:{index}"
-        result += [f"-c{spec}", "libopus", f"-b{spec}", str(config.audio_bitrate or count * 64_000),
+        mode, bitrate = audio_action(config, index)
+        if mode == "copy":
+            result += [f"-c{spec}", "copy"]
+            continue
+        result += [f"-c{spec}", "libopus", f"-b{spec}", str(bitrate or count * 64_000),
                    f"-vbr{spec}", "on", f"-application{spec}", "audio", f"-ar{spec}", "48000",
-                   f"-channel_layout{spec}", output_audio_layout(config, track),
+                   f"-channel_layout{spec}", output_audio_layout(config, track, index),
                    f"-mapping_family{spec}", "0" if count <= 2 else "1"]
-        if output_audio_layout(config, track) != track["channel_layout"]:
+        if output_audio_layout(config, track, index) != track["channel_layout"]:
             target, mapping = OPUS_SURROUND_REMAPS[track["channel_layout"]]
             result += [f"-filter{spec}", f"channelmap=map={mapping}:channel_layout={target}"]
     return (result or ["-c:a", "copy"]) + selection_dispositions(config, info)
@@ -194,7 +205,8 @@ def prepare_selection(config: Config, info: dict[str, Any], tools: dict[str, str
     print("Preparing selected tracks with a stream-copy remux...", flush=True)
     captured(selection_command(config, info, tools["ffmpeg"], selected_input), timeout=3600)
     selected_info = probe(selected_input, tools["ffprobe"])
-    copy_config = replace(config, audio="copy", audio_bitrate=None, output=selected_input)
+    from dataclasses import replace as dc_replace
+    copy_config = replace(config, audio_options=dc_replace(config.audio_options, mode="copy", bitrate_bps=None, track_modes=()), output=selected_input)
     verify_audio(info, selected_info, copy_config)
     # The remux has consumed the original indices. Its audio indices are now
     # 0..N-1 in the user's requested order, so later options use that order.
@@ -216,15 +228,16 @@ def verify_audio(source: dict[str, Any], output: dict[str, Any], config: Config)
         raise EncodeError(f"Audio track count changed: {len(original)} -> {len(encoded)}")
     for index, (before, after) in enumerate(zip(original, encoded)):
         prefix = f"Audio track {index}"
-        codec = "opus" if config.audio == "opus" else before.get("codec_name")
+        mode, _ = audio_action(config, index)
+        codec = "opus" if mode == "opus" else before.get("codec_name")
         if after.get("codec_name") != codec:
             raise EncodeError(f"{prefix}: expected codec {codec}, got {after.get('codec_name')}")
         if before.get("channels") != after.get("channels"):
             raise EncodeError(f"{prefix}: channel count changed")
-        expected_layout = output_audio_layout(config, before)
+        expected_layout = output_audio_layout(config, before, index)
         if expected_layout != after.get("channel_layout"):
             raise EncodeError(f"{prefix}: expected speaker layout {expected_layout}, got {after.get('channel_layout')}")
-        if config.audio == "opus" and after.get("sample_rate") != "48000":
+        if mode == "opus" and after.get("sample_rate") != "48000":
             raise EncodeError(f"{prefix}: expected 48000 Hz Opus audio")
         for key in ("language", "title"):
             expected = before.get("tags", {}).get(key)
