@@ -2,6 +2,10 @@
 
 ## Unreleased — HDR and CLI extension
 
+- Accelerate the parallel VMAF frame/timestamp scans with explicitly multithreaded FFprobe video decoders. Automatically divide available CPUs between the inputs, cap allocations at 16 threads per input, retain full decoded-timeline validation and report the decoder thread counts.
+
+- Fix false CAMBI preflight failures by testing at the actual post-crop comparison dimensions instead of 192x108. Keep missing-metric validation and the fast default VMAF preflight.
+
 - Run VMAF reference and distorted frame-count/timestamp checks in parallel, with labeled diagnostics and coordinated cancellation. Alignment requirements remain unchanged.
 
 - Add the `tools` command to the main CLI (with backward-compatible standalone launcher) for source test-scene extraction with default 30-second clips, manual timestamps, even or content-varied automatic selection, stream-copy verification and a JSON manifest.

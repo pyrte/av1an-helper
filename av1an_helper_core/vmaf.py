@@ -20,6 +20,7 @@ from .models import Config, EncodeError, VmafOptions
 from .preprocessing import cropped_video
 from .processes import captured, stream_process
 from .storage import paths_alias, publish
+from .tools import available_cpus
 
 
 VMAF_MODEL = "vmaf_v0.6.1"
@@ -177,7 +178,16 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
     log.write_text("VMAF preflight status: incomplete\n", encoding="utf-8")
     scratch = work / "vmaf-preflight"
     try:
-        comparison_video(reference, config.analysis)
+        video = comparison_video(reference, config.analysis)
+        width, height = 192, 108
+        if config.analysis and "cambi" in config.analysis.features:
+            # Unlike standard VMAF, CAMBI rejects sufficiently small pictures.
+            # Exercise it at the actual comparison geometry, after any crop,
+            # rather than rejecting a valid encode on a tiny synthetic clip.
+            video = cropped_video(video, config.analysis.crop)
+            width, height = video["width"], video["height"]
+        with log.open("a", encoding="utf-8") as report:
+            report.write(f"Synthetic preflight geometry: {width}x{height}, 3 frames\n")
         text = captured([tools["ffmpeg"], "-hide_banner", "-h", "filter=libvmaf"])
         if "libvmaf AVOptions" not in text or "ts_sync_mode" not in text:
             raise EncodeError("FFmpeg requires libvmaf and framesync ts_sync_mode support; install a compatible build")
@@ -187,7 +197,7 @@ def vmaf_preflight(config: Config, reference: dict[str, Any], tools: dict[str, s
                  f"{model_filter(config.analysis)}:n_threads={threads}:n_subsample=1:"
                  "log_fmt=json:log_path=vmaf.frames.json[score]")
         command = [tools["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-xerror",
-                   "-f", "lavfi", "-i", "testsrc2=size=192x108:rate=24:duration=0.125",
+                   "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=24:duration=0.125",
                    "-filter_complex", graph, "-map", "[score]", "-an", "-f", "null", "-"]
         stream_process(command, scratch, log, lambda *args: None, timeout=60)
         raw, _ = load_vmaf_scores(scratch / "vmaf.frames.json", 3)
@@ -215,16 +225,20 @@ def print_vmaf_plan(config: Config, reference: Path, ffmpeg: str, threads: int, 
 
 
 def decoded_timeline(path: Path, ffprobe: str, video: dict[str, Any], work: Path,
-                     log: Path, *, label: str = "", cancel_event: threading.Event | None = None) -> dict[str, Any]:
+                     log: Path, *, label: str = "", decoder_threads: int = 1,
+                     cancel_event: threading.Event | None = None) -> dict[str, Any]:
     """Decode rather than trust container nb_frames/duration estimates."""
     prefix = f"VMAF {label}" if label else "VMAF"
     timestamps: list[float] = []
     last_duration = None
     last_update = 0.0
-    command = [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
+    # FFprobe defaults to a single decoder thread. Set this on the selected
+    # video stream without skipping reconstruction, frames or timestamps.
+    command = [ffprobe, "-v", "error", "-threads:v:0", str(decoder_threads),
+               "-select_streams", "v:0", "-show_frames",
                "-show_entries", "frame=best_effort_timestamp_time,duration_time,pkt_duration_time",
                "-of", "compact=p=1:nk=0", str(path)]
-    print(f"{prefix}: checking decoded frame count and timing: {path}", flush=True)
+    print(f"{prefix}: checking decoded frame count and timing ({decoder_threads} decoder thread(s)): {path}", flush=True)
     def frame(line: str, report: Any, elapsed: float) -> None:
         nonlocal last_duration, last_update
         if not line.startswith("frame|"):
@@ -237,7 +251,9 @@ def decoded_timeline(path: Path, ffprobe: str, video: dict[str, Any], work: Path
         if not math.isfinite(stamp) or (timestamps and stamp <= timestamps[-1]):
             raise EncodeError(f"Missing, duplicate, or reordered video timestamps in {path}")
         timestamps.append(stamp)
-        last_duration = rational(fields.get("duration_time", fields.get("pkt_duration_time")))
+        # Only the final frame's duration is needed. Parse it once, after
+        # the full scan, rather than constructing a Fraction for each frame.
+        last_duration = fields.get("duration_time", fields.get("pkt_duration_time"))
         if elapsed - last_update >= 5:
             print(f"{prefix} timing check: {len(timestamps)} decoded frames, {elapsed:.0f}s elapsed", flush=True)
             last_update = elapsed
@@ -249,8 +265,19 @@ def decoded_timeline(path: Path, ffprobe: str, video: dict[str, Any], work: Path
     deltas = [b - a for a, b in zip(timestamps, timestamps[1:])]
     period = statistics.median(deltas) if deltas else 1 / (rational(video.get("avg_frame_rate")) or 24)
     return {"timestamps": timestamps, "normalized": normalized, "count": len(timestamps),
-            "start_time": start, "duration": normalized[-1] + (last_duration or period), "period": period,
-            "minimum_frame_interval": min(deltas) if deltas else period}
+            "start_time": start, "duration": normalized[-1] + (rational(last_duration) or period), "period": period,
+            "minimum_frame_interval": min(deltas) if deltas else period,
+            "decoder_threads": decoder_threads}
+
+
+def timing_decoder_threads(cpus: int) -> tuple[int, int]:
+    """Share available CPUs between the two decoders; avoid excessive frame buffering."""
+    # FFmpeg decoders do not scale indefinitely; cap automatic allocations at
+    # 16 threads per input to limit decoder buffers and hardware contention.
+    # On a one-CPU system both checks still need at least one decoder thread.
+    reference = max(1, min(16, cpus // 2))
+    distorted = max(1, min(16, cpus - cpus // 2))
+    return reference, distorted
 
 
 def parallel_decoded_timelines(reference: Path, distorted: Path, ffprobe: str,
@@ -266,15 +293,22 @@ def parallel_decoded_timelines(reference: Path, distorted: Path, ffprobe: str,
     logs = [work / f"vmaf-{label}-timing.log" for label, _, _ in inputs]
     for path in logs:
         path.write_text("", encoding="utf-8")
-    print("VMAF: checking reference and distorted timelines in parallel...", flush=True)
+    cpus, reason = available_cpus()
+    decoder_threads = timing_decoder_threads(cpus)
+    print(f"VMAF: checking reference and distorted timelines in parallel "
+          f"({decoder_threads[0]} + {decoder_threads[1]} decoder threads; "
+          f"{cpus} available CPUs, {reason})...", flush=True)
+    with log.open("a", encoding="utf-8") as report:
+        report.write(f"Timing decoder threads: reference {decoder_threads[0]}, distorted {decoder_threads[1]}; "
+                     f"{cpus} available CPUs ({reason}).\n")
     started = time.monotonic()
     try:
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="vmaf-timing") as executor:
             futures = []
             try:
-                for (label, path, video), diagnostic in zip(inputs, logs):
+                for (label, path, video), diagnostic, count in zip(inputs, logs, decoder_threads):
                     futures.append(executor.submit(decoded_timeline, path, ffprobe, video, work, diagnostic,
-                                                   label=label, cancel_event=cancellation))
+                                                   label=label, decoder_threads=count, cancel_event=cancellation))
                 completed, _ = wait(futures, return_when=FIRST_EXCEPTION)
                 # FIRST_EXCEPTION returns early only on failure. In that case
                 # raise the original exception, not the sibling's cancellation.
@@ -503,6 +537,8 @@ def run_vmaf(config: Config, reference: Path, reference_info: dict[str, Any],
                    "reference_start_time_seconds": original["start_time"],
                    "encoded_start_time_seconds": encoded["start_time"], "duration_seconds": original["duration"],
                    "elapsed_frame_check_seconds": frame_check_elapsed,
+                   "frame_check_decoder_threads": {"reference": original.get("decoder_threads"),
+                                                   "distorted": encoded.get("decoder_threads")},
                    "elapsed_analysis_seconds": elapsed, "elapsed_total_seconds": time.monotonic() - started,
                    "analysis_fps": total / elapsed if elapsed else 0, "command": command,
                    "conversions": ["Original decoded timelines validated with independently normalized starting timestamps.",

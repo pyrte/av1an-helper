@@ -66,6 +66,24 @@ class VmafIntegration(unittest.TestCase):
         self.assertTrue(self.output.with_name(self.output.stem + ".vmaf.frames.json").is_file())
         self.assertIn("VMAF status: complete", self.output.with_name(self.output.stem + ".vmaf.log").read_text())
 
+    def test_cambi_with_cropped_reference(self):
+        # CAMBI rejects the tiny reference used by the other integration tests.
+        reference = self.root / "cambi-reference.mkv"
+        self.command([self.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                      "testsrc2=size=640x360:rate=24:duration=0.5",
+                      "-c:v", "ffv1", str(reference)])
+        self.source = reference
+        self.transcode("-vf", "crop=640:288:0:36")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            result = helper_cli.main(["vmaf", "--metrics", "vmaf,psnr,ssim,cambi",
+                                      "--crop", "640:288:0:36", "--threads", "2",
+                                      str(self.source), str(self.output)])
+        self.assertEqual(result, 0, stdout.getvalue() + stderr.getvalue())
+        summary = self.summary()
+        self.assertEqual(summary["statistics"]["frame_count"], 12)
+        self.assertEqual(summary["additional_metrics"]["cambi"]["frame_count"], 12)
+
     def test_degraded_clip_scores_lower_and_custom_report_path(self):
         self.transcode("-vf", "gblur=sigma=5")
         log = self.root / "reports [']" / 'custom " score.log'

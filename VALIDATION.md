@@ -77,3 +77,33 @@ See [the HDR guide](docs/hdr.md) for known limitations.
 - Full libvmaf scoring was not available in this environment. Scoring and
   alignment validation algorithms are unchanged; only the two preflight
   decodes run concurrently.
+
+## CAMBI feature preflight
+
+- **188 unit tests passed**, including three additional regression tests covering
+  the cropped and uncropped comparison sizes, the small standard VMAF
+  preflight, and rejection of missing CAMBI results.
+- **86 local documentation links checked**, no errors.
+- FFmpeg 7.1.6 generated exactly three synthetic 1920x816 YUV420 10-bit frames
+  at the geometry of the reported Zoolander comparison. The local FFmpeg
+  build does not have libvmaf, so an actual CAMBI score was not available.
+  The new cropped-reference CAMBI integration test requires a compatible
+  FFmpeg/libvmaf build and has not been run here.
+
+## Multithreaded timing decoders
+
+- **190 unit tests passed**, including thread-budget allocation and verifying
+  that the requested video-decoder thread count does not bypass frame decoding
+  or change timestamp/duration handling. Existing parallel cancellation and
+  strict alignment tests pass with the new allocation.
+- **86 local documentation links checked**, no errors.
+- Real FFprobe 7.1.6 benchmark: 18-second 1920x1080 23.976 fps synthetic H.264
+  reference and SVT-AV1 10-bit encode (432 frames each), with nine available
+  logical CPUs. Two full timing scans using one decoder thread per input took
+  3.224 seconds on average (two runs); the same scans using four and five
+  decoder threads took 1.556 seconds on average (two runs), about 2.07x faster.
+  All decoded timestamps, durations, counts, periods and alignment results
+  matched across the two configurations. This is a short synthetic benchmark,
+  not a guarantee of throughput on full movies or other storage/CPU systems.
+- The standalone timing scan and its validation were tested without libvmaf;
+  full scoring remains unavailable in this environment.

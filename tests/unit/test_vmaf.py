@@ -261,6 +261,60 @@ class VmafUnits(unittest.TestCase):
             self.assertIn(flag, command)
         self.assertNotIn(str(ref), graph)
 
+    def test_cambi_preflight_uses_actual_comparison_geometry(self):
+        for crop, size in (("1920:816:0:132", "1920x816"), (None, "1920x1080"),
+                           ("320:192:0:0", "320x192")):
+            with self.subTest(crop=crop):
+                config = replace(self.config(), analysis=helper_models.VmafOptions(
+                    features=("psnr", "ssim", "cambi"), crop=crop))
+                work = self.root / "analysis"
+                work.mkdir(exist_ok=True)
+                def score(command, directory, log, update, *, timeout):
+                    self.assertIn(f"testsrc2=size={size}:rate=24:duration=0.125", command)
+                    self.assertIn("name=psnr|name=float_ssim|name=cambi",
+                                  command[command.index("-filter_complex") + 1])
+                    raw = self.report([100, 100, 100])
+                    for name, value in (("psnr_y", 60), ("float_ssim", 1), ("cambi", 0)):
+                        raw["pooled_metrics"][name] = {"mean": value}
+                        for frame in raw["frames"]:
+                            frame["metrics"][name] = value
+                    (directory / "vmaf.frames.json").write_text(json.dumps(raw))
+                with patch.object(helper_vmaf, "captured", return_value="libvmaf AVOptions ts_sync_mode"), \
+                     patch.object(helper_vmaf, "stream_process", side_effect=score):
+                    helper_vmaf.vmaf_preflight(config, self.video(width=1920, height=1080),
+                                               {"ffmpeg": "/fixture/ffmpeg"}, work, 16)
+                self.assertFalse((work / "vmaf-preflight").exists())
+                log = (work / "vmaf-preflight.log").read_text()
+                self.assertIn(f"Synthetic preflight geometry: {size}", log)
+                self.assertIn("VMAF preflight status: complete", log)
+
+    def test_cambi_preflight_still_rejects_missing_metric(self):
+        config = replace(self.config(), analysis=helper_models.VmafOptions(features=("cambi",)))
+        work = self.root / "analysis"
+        work.mkdir()
+        def score(command, directory, log, update, *, timeout):
+            self.assertIn("testsrc2=size=320x192:rate=24:duration=0.125", command)
+            (directory / "vmaf.frames.json").write_text(json.dumps(self.report([100, 100, 100])))
+        with patch.object(helper_vmaf, "captured", return_value="libvmaf AVOptions ts_sync_mode"), \
+             patch.object(helper_vmaf, "stream_process", side_effect=score):
+            with self.assertRaisesRegex(helper_models.EncodeError, "feature cambi produced no results"):
+                helper_vmaf.vmaf_preflight(config, self.video(), {"ffmpeg": "/fixture/ffmpeg"}, work, 2)
+        self.assertTrue((work / "vmaf-preflight" / "vmaf.frames.json").is_file())
+        self.assertIn("VMAF preflight status: failed", (work / "vmaf-preflight.log").read_text())
+
+    def test_standard_vmaf_preflight_remains_small(self):
+        config = self.config()
+        work = self.root / "analysis"
+        work.mkdir()
+        def score(command, directory, log, update, *, timeout):
+            self.assertIn("testsrc2=size=192x108:rate=24:duration=0.125", command)
+            (directory / "vmaf.frames.json").write_text(json.dumps(self.report([100, 100, 100])))
+        with patch.object(helper_vmaf, "captured", return_value="libvmaf AVOptions ts_sync_mode"), \
+             patch.object(helper_vmaf, "stream_process", side_effect=score):
+            helper_vmaf.vmaf_preflight(config, self.video(width=3840, height=2160),
+                                       {"ffmpeg": "/fixture/ffmpeg"}, work, 16)
+        self.assertIn("VMAF preflight status: complete", (work / "vmaf-preflight.log").read_text())
+
     def test_preflight_rejects_dimensions_cadence_hdr_color_and_interlace(self):
         good = self.video()
         helper_vmaf.check_comparison(good, self.video(pix_fmt="yuv420p10le"))
@@ -317,16 +371,45 @@ class VmafUnits(unittest.TestCase):
         self.assertEqual(summary["aspect_compatibility"]["status"], "unknown")
         self.assertIn("could not be established", (work / "vmaf.log").read_text())
 
+    def test_timing_decoder_threads_split_available_cpu_budget(self):
+        for cpus, expected in ((1, (1, 1)), (2, (1, 1)), (3, (1, 2)),
+                               (9, (4, 5)), (16, (8, 8)), (32, (16, 16)), (64, (16, 16))):
+            with self.subTest(cpus=cpus):
+                self.assertEqual(helper_vmaf.timing_decoder_threads(cpus), expected)
+
+    def test_decoded_timeline_passes_decoder_threads_without_skipping_frames(self):
+        log = self.root / "scan.log"
+        video = self.video()["streams"][0]
+        def scan(command, work, diagnostic, update, *, cancel_event):
+            self.assertEqual(command[command.index("-threads:v:0") + 1], "8")
+            self.assertIn("-show_frames", command)
+            self.assertNotIn("-skip_frame", command)
+            self.assertNotIn("-skip_loop_filter", command)
+            self.assertNotIn("-read_intervals", command)
+            for line in ("frame|best_effort_timestamp_time=5.000|duration_time=0.042",
+                         "frame|best_effort_timestamp_time=5.042|duration_time=0.041",
+                         "frame|best_effort_timestamp_time=5.083|duration_time=0.042"):
+                update(line, None, 1.0)
+        with patch.object(helper_vmaf, "stream_process", side_effect=scan), redirect_stdout(io.StringIO()):
+            result = helper_vmaf.decoded_timeline(self.source, "ffprobe", video, self.root, log,
+                                                 decoder_threads=8)
+        self.assertEqual(result["count"], 3)
+        self.assertEqual(result["timestamps"], [5.0, 5.042, 5.083])
+        self.assertAlmostEqual(result["duration"], .125)
+        self.assertEqual(result["decoder_threads"], 8)
+
     def test_parallel_frame_checks_overlap_and_keep_reference_distorted_order(self):
         barrier = threading.Barrier(2)
         video = self.video()["streams"][0]
         log = self.root / "vmaf.log"
-        def decode(path, ffprobe, metadata, work, diagnostic, *, label, cancel_event):
+        def decode(path, ffprobe, metadata, work, diagnostic, *, label, decoder_threads, cancel_event):
+            self.assertEqual(decoder_threads, 8 if label == "reference" else 9)
             # A sequential implementation would time out waiting at this barrier.
             barrier.wait(timeout=3)
             diagnostic.write_text(f"Diagnostic for {label}\n")
             return {"count": 7 if path == self.source else 9}
-        with patch.object(helper_vmaf, "decoded_timeline", side_effect=decode), redirect_stdout(io.StringIO()):
+        with patch.object(helper_vmaf, "available_cpus", return_value=(17, "test")), \
+             patch.object(helper_vmaf, "decoded_timeline", side_effect=decode), redirect_stdout(io.StringIO()):
             ref, dist = helper_vmaf.parallel_decoded_timelines(self.source, self.output, "ffprobe",
                                                               video, video, self.root, log)
         self.assertEqual((ref["count"], dist["count"]), (7, 9))
@@ -340,7 +423,7 @@ class VmafUnits(unittest.TestCase):
         cancelled = threading.Event()
         video = self.video()["streams"][0]
         log = self.root / "vmaf.log"
-        def decode(path, ffprobe, metadata, work, diagnostic, *, label, cancel_event):
+        def decode(path, ffprobe, metadata, work, diagnostic, *, label, decoder_threads, cancel_event):
             diagnostic.write_text(label)
             barrier.wait(timeout=3)
             if path == self.source:
@@ -360,7 +443,7 @@ class VmafUnits(unittest.TestCase):
         barrier = threading.Barrier(3)
         cancelled = [threading.Event(), threading.Event()]
         video = self.video()["streams"][0]
-        def decode(path, ffprobe, metadata, work, diagnostic, *, label, cancel_event):
+        def decode(path, ffprobe, metadata, work, diagnostic, *, label, decoder_threads, cancel_event):
             barrier.wait(timeout=3)
             if cancel_event.wait(3):
                 cancelled[0 if path == self.source else 1].set()
